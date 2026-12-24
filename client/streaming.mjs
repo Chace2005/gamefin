@@ -22,6 +22,10 @@ const DEFAULT_STREAMING_CONFIG = {
   remoteBitrateKbps: 10000,
   remoteCodec: 'hevc', // hevc | av1 | h264
   wolMac: '',
+  // Remote Host Sleep / Power Agent (complement to Wake-on-LAN)
+  powerPin: '',
+  powerPort: 8096,
+  autoSleepOnExit: false,
 };
 
 export function loadStreamingConfig() {
@@ -380,3 +384,175 @@ export function installStreamingTool(tool) {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
+
+/**
+ * Measures TCP handshake RTT to a host IP on Sunshine ports (returns ms or null if unreachable)
+ */
+export function measureTcpLatency(ip, ports = [47989, 47984], timeoutMs = 600) {
+  const cleanIp = String(ip || '').trim();
+  if (!cleanIp) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    let settled = false;
+    let remaining = ports.length;
+    const sockets = [];
+    const finish = (ms) => {
+      if (settled) return;
+      settled = true;
+      for (const s of sockets) {
+        try { s.destroy(); } catch {}
+      }
+      resolve(ms);
+    };
+    for (const port of ports) {
+      const started = Date.now();
+      const sock = new net.Socket();
+      sockets.push(sock);
+      sock.setTimeout(timeoutMs);
+      sock.once('connect', () => finish(Math.max(1, Date.now() - started)));
+      const onFail = () => {
+        try { sock.destroy(); } catch {}
+        remaining -= 1;
+        if (remaining <= 0) finish(null);
+      };
+      sock.once('timeout', onFail);
+      sock.once('error', onFail);
+      try {
+        sock.connect(port, cleanIp);
+      } catch {
+        onFail();
+      }
+    }
+  });
+}
+
+/**
+ * Inspects Tailscale CLI status (if installed) to determine Direct P2P vs DERP Relay for target IP
+ */
+export function inspectTailscalePeer(tailscaleIp) {
+  const ip = String(tailscaleIp || '').trim();
+  if (!ip || !cmdExists('tailscale')) {
+    return { available: false, mode: 'unknown', relay: '', curAddr: '' };
+  }
+  try {
+    const res = spawnSync('tailscale', ['status', '--json'], { encoding: 'utf8', timeout: 2500 });
+    if (res.status !== 0 || !res.stdout) {
+      return { available: true, mode: 'unknown', relay: '', curAddr: '' };
+    }
+    const data = JSON.parse(res.stdout);
+    const peers = Object.values(data.Peer || {});
+    const peer = peers.find((p) => Array.isArray(p.TailscaleIPs) && p.TailscaleIPs.includes(ip));
+    if (!peer) {
+      return { available: true, mode: 'peer_not_found', relay: '', curAddr: '' };
+    }
+    const curAddr = String(peer.CurAddr || '').trim();
+    const relay = String(peer.Relay || '').trim();
+    return {
+      available: true,
+      online: Boolean(peer.Online),
+      mode: curAddr ? 'direct_p2p' : relay ? 'derp_relay' : 'idle',
+      curAddr,
+      relay,
+    };
+  } catch {
+    return { available: false, mode: 'unknown', relay: '', curAddr: '' };
+  }
+}
+
+/**
+ * Runs a full network diagnostic for LAN + Tailscale and recommends optimal bitrate & codec
+ */
+export async function diagnoseStreamingConnection(cfg = loadStreamingConfig()) {
+  const [lanLatencyMs, tsLatencyMs] = await Promise.all([
+    cfg.hostIp ? measureTcpLatency(cfg.hostIp, [47989, 47984], 450) : Promise.resolve(null),
+    cfg.tailscaleIp ? measureTcpLatency(cfg.tailscaleIp, [47989, 47984], 900) : Promise.resolve(null),
+  ]);
+
+  const tailscale = inspectTailscalePeer(cfg.tailscaleIp);
+  let activeMode = 'offline';
+  let recommendedBitrateKbps = 10000;
+  let recommendedResolution = '720p';
+  let recommendedCodec = 'hevc';
+  let summary = 'No se detectó la PC Host encendida ni en LAN ni en Tailscale.';
+
+  if (lanLatencyMs !== null) {
+    activeMode = 'lan';
+    recommendedBitrateKbps = lanLatencyMs <= 5 ? 40000 : 25000;
+    recommendedResolution = '800p';
+    recommendedCodec = 'auto';
+    summary = `🏠 Red Local (LAN) óptima (${lanLatencyMs} ms). Recomendado: 800p @ ${recommendedBitrateKbps / 1000} Mbps.`;
+  } else if (tsLatencyMs !== null) {
+    activeMode = 'tailscale';
+    if (tailscale.mode === 'derp_relay' || tsLatencyMs > 85) {
+      recommendedBitrateKbps = 8000;
+      recommendedResolution = '720p';
+      recommendedCodec = 'hevc';
+      summary = `🌍 Tailscale vía Relay DERP (${tailscale.relay || 'relay'}, ${tsLatencyMs} ms). Recomendado: 720p @ 8 Mbps HEVC para evitar tirones.`;
+    } else if (tsLatencyMs <= 35) {
+      recommendedBitrateKbps = 15000;
+      recommendedResolution = '800p';
+      recommendedCodec = 'hevc';
+      summary = `🌍 Tailscale Directo P2P excelente (${tsLatencyMs} ms). Recomendado: 800p @ 15 Mbps HEVC.`;
+    } else {
+      recommendedBitrateKbps = 10000;
+      recommendedResolution = '720p';
+      recommendedCodec = 'hevc';
+      summary = `🌍 Tailscale Directo P2P (${tsLatencyMs} ms). Recomendado: 720p @ 10 Mbps HEVC.`;
+    }
+  }
+
+  return {
+    activeMode,
+    lanLatencyMs,
+    tsLatencyMs,
+    tailscale,
+    recommendedBitrateKbps,
+    recommendedResolution,
+    recommendedCodec,
+    summary,
+  };
+}
+
+/**
+ * Triggers Sleep or Shutdown on the local host PC (used by the PIN-protected Host Power Agent)
+ */
+export function triggerLocalSleepOrShutdown(action = 'sleep') {
+  if (process.platform === 'win32') {
+    if (action === 'shutdown') {
+      spawn('shutdown', ['/s', '/t', '5'], { detached: true, stdio: 'ignore' }).unref();
+    } else {
+      spawn('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], {
+        detached: true,
+        stdio: 'ignore',
+      }).unref();
+    }
+    return;
+  }
+  const cmd = action === 'shutdown' ? 'poweroff' : 'suspend';
+  spawn('systemctl', [cmd], { detached: true, stdio: 'ignore' }).unref();
+}
+
+/**
+ * Sends a PIN-protected Sleep or Shutdown command to the PC Host over LAN or Tailscale
+ */
+export async function sendRemotePowerCommand(action = 'sleep', cfg = loadStreamingConfig()) {
+  const pin = String(cfg.powerPin || '').trim();
+  if (!pin) {
+    throw new Error('Configurá primero el PIN de energía remota (en tu PC Host y en este panel).');
+  }
+  const route = await resolveBestStreamingRoute(cfg);
+  const port = Number(cfg.powerPort) || 8096;
+  const targetUrl = `http://${route.targetIp}:${port}/api/power/${action === 'shutdown' ? 'shutdown' : 'sleep'}`;
+
+  const res = await fetch(targetUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Power-Pin': pin },
+    body: JSON.stringify({ pin }),
+    signal: AbortSignal.timeout(5000),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || `Error HTTP ${res.status} en el agente de energía (${route.targetIp}:${port})`);
+  }
+  return { ...data, targetIp: route.targetIp, mode: route.mode };
+}
+

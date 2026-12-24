@@ -2,16 +2,30 @@
 import { spawnSync } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { fileURLToPath } from 'node:url';
 import archiver from 'archiver';
 import {
   analyzeGameDependencies,
   getWinePrefixForGame,
   installMissingDependencies,
 } from './deps-analyzer.mjs';
+import {
+  detectSaveConflict,
+  fingerprintLocalSave,
+  recordSyncedSave,
+} from './save-sync.mjs';
+import { scanAllInstalledStoreGames } from './store-scanner.mjs';
+import {
+  loadStreamingConfig,
+  saveStreamingConfig,
+  syncGamesToSunshine,
+  triggerLocalSleepOrShutdown,
+} from './streaming.mjs';
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -254,9 +268,11 @@ GameFin Client — Instalador local, lanzador Steam Cloud y sincronizador de par
 Uso:
   node gamefin-client.mjs list [--server http://IP:8097]
   node gamefin-client.mjs install <gameId> [--dest ./Juegos] [--no-launch] [--server http://IP:8097]
-  node gamefin-client.mjs play <gameId> [--exe <ruta_ejecutable>] [--save-dir <ruta>] [--slot Principal] [--no-pull] [--no-push]
+  node gamefin-client.mjs play <gameId> [--conflict cloud|local] [--exe <ruta_ejecutable>] [--save-dir <ruta>] [--slot Principal] [--no-pull] [--no-push]
   node gamefin-client.mjs save-push <gameId> [ruta_opcional] [--slot Principal] [--device MiPC] [--notes "..."]
   node gamefin-client.mjs save-pull <gameId> [ruta_opcional] [--save-id <id>]
+  node gamefin-client.mjs scan-stores [--import] [--sunshine] [--server http://IP:8097]
+  node gamefin-client.mjs power-agent [--pin 1234] [--port 8096]
 
 Notas:
   - Si omitís [ruta_opcional] en save-push / save-pull / play, usa automáticamente la "Ruta típica de saves" configurada en GameFin.
@@ -434,10 +450,20 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
   } else if (data.drive_error) {
     console.log(`⚠ No se pudo subir a Google Drive (${data.drive_error}), pero la copia local está a salvo.`);
   }
+  try {
+    const fp = fingerprintLocalSave(resolvedSource);
+    recordSyncedSave(gameId, { saveId: data.save.id, localHash: fp.hash });
+  } catch {
+    // non-fatal
+  }
   return data.save;
 }
 
-async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpty = false } = {}) {
+async function pullSave(
+  gameId,
+  resolvedTarget,
+  { requestedId = '', silentIfEmpty = false, conflictPolicy = 'cloud' } = {}
+) {
   const { game, saves } = await fetchJson(`/api/games/${gameId}/saves`);
   if (!saves.length) {
     if (silentIfEmpty) {
@@ -452,6 +478,15 @@ async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpt
     : saves[0];
   if (!chosen) {
     throw new Error(`No se encontró la partida guardada con ID ${requestedId}.`);
+  }
+
+  const conflict = detectSaveConflict(gameId, resolvedTarget, chosen);
+  if (conflict.hasConflict) {
+    if (conflictPolicy === 'local') {
+      console.log('🛡 Conflicto resuelto: conservando tu partida LOCAL (offline) y omitiendo descarga de la nube.');
+      return { skippedForLocal: true };
+    }
+    console.log('⚠ Conflicto detectado (cambios offline + nube): creando respaldo local antes de restaurar la nube...');
   }
 
   if (fs.existsSync(resolvedTarget) && fs.readdirSync(resolvedTarget).length > 0) {
@@ -474,6 +509,13 @@ async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpt
     fs.unlinkSync(tmpFile);
   } else {
     fs.renameSync(tmpFile, path.join(resolvedTarget, chosen.file_name));
+  }
+
+  try {
+    const fp = fingerprintLocalSave(resolvedTarget);
+    recordSyncedSave(gameId, { saveId: chosen.id, localHash: fp.hash });
+  } catch {
+    // non-fatal
   }
 
   console.log(
@@ -640,6 +682,7 @@ async function cmdPlay() {
   const saveDir = await resolveSavePathForGame(gameId, explicitSaveDir, game);
   const slotName = getFlag('slot', 'Principal');
   const deviceName = getFlag('device', os.hostname());
+  const conflictPolicy = getFlag('conflict', 'cloud');
   const noPull = hasFlag('no-pull');
   const noPush = hasFlag('no-push');
 
@@ -656,7 +699,7 @@ async function cmdPlay() {
   // 1. Pre-launch Cloud Save Pull
   if (saveDir && !noPull) {
     console.log('\n[1/3] Sincronizando última partida desde el servidor...');
-    await pullSave(gameId, saveDir, { silentIfEmpty: true });
+    await pullSave(gameId, saveDir, { silentIfEmpty: true, conflictPolicy });
   }
 
   // 2. Launch game (or emulator with ROM; on Linux/Bazzite wrap .exe with umu-run/wine)
@@ -696,8 +739,21 @@ async function cmdPlay() {
   if (res.error) {
     throw new Error(`No se pudo ejecutar ${exePath}: ${res.error.message}`);
   }
-  const minutes = Math.max(1, Math.round((Date.now() - startTime) / 60000));
-  console.log(`\n✓ Sesión finalizada (código ${res.status ?? 0}).`);
+  const elapsedSeconds = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+  const minutes = Math.max(1, Math.round(elapsedSeconds / 60));
+  console.log(`\n✓ Sesión finalizada (${minutes} min, código ${res.status ?? 0}).`);
+
+  // Report playtime to GameFin server
+  try {
+    await fetch(`${SERVER}/api/games/${gameId}/playtime`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ seconds: elapsedSeconds }),
+    });
+    console.log(`⏱ Tiempo de juego registrado (+${minutes} min).`);
+  } catch {
+    // non-fatal if offline
+  }
 
   // 3. Post-exit Cloud Save Push
   if (saveDir && !noPush) {
@@ -851,6 +907,102 @@ function cmdDeps() {
   }
 }
 
+async function cmdScanStores() {
+  const res = scanAllInstalledStoreGames();
+  console.log(`\n🔍 Juegos detectados: ${res.total} (Steam: ${res.counts.steam} • Epic: ${res.counts.epic} • Xbox/MS: ${res.counts.microsoft})\n`);
+  for (const g of res.games) {
+    console.log(`  [${g.store.toUpperCase()}] ${g.title} -> ${g.exe || g.dir}`);
+  }
+  if (!hasFlag('import')) {
+    console.log('\n💡 Usá --import (y opcionalmente --sunshine) para registrarlos en GameFin y Sunshine.\n');
+    return;
+  }
+  await ensureServer();
+  const reg = loadRegistry();
+  const existingByKey = new Map(
+    Object.entries(reg)
+      .filter(([, e]) => e.storeKey)
+      .map(([id, e]) => [e.storeKey, id])
+  );
+  let created = 0;
+  for (const g of res.games) {
+    const storeKey = `${g.store}:${g.storeId}`;
+    let gameId = existingByKey.get(storeKey);
+    let savePath = gameId ? reg[gameId].savePath || '' : '';
+    if (!gameId) {
+      const r = await fetch(`${SERVER}/api/games/external`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: g.title,
+          platform: g.platform || 'PC',
+          cover_url: g.cover_url || '',
+          backdrop_url: g.backdrop_url || '',
+          notes: g.notes || `Importado desde ${g.store}`,
+        }),
+      });
+      const data = await r.json();
+      if (!r.ok || !data.game?.id) continue;
+      gameId = String(data.game.id);
+      savePath = data.game.save_path_hint || '';
+      created += 1;
+    }
+    reg[gameId] = {
+      ...(reg[gameId] || {}),
+      title: g.title,
+      dir: g.dir || (g.exe ? path.dirname(g.exe) : ''),
+      exe: g.exe || '',
+      savePath,
+      external: true,
+      store: g.store,
+      storeId: g.storeId,
+      storeKey,
+      updatedAt: new Date().toISOString(),
+    };
+  }
+  saveRegistry(reg);
+  console.log(`\n✓ Importados ${created} juegos nuevos a GameFin (${SERVER}).`);
+  if (hasFlag('sunshine')) {
+    const s = syncGamesToSunshine(reg, fileURLToPath(import.meta.url), SERVER);
+    console.log(s.error ? `⚠ Sunshine: ${s.error}` : `🌙 Sunshine: ${s.message}`);
+  }
+}
+
+function cmdPowerAgent() {
+  const cfg = loadStreamingConfig();
+  const pin = String(getFlag('pin', cfg.powerPin || '')).trim();
+  const port = Number(getFlag('port', String(cfg.powerPort || 8096))) || 8096;
+  if (!pin) {
+    throw new Error('Indicá --pin <PIN> o configurá el PIN de energía en GameFin Duo.');
+  }
+  saveStreamingConfig({ powerPin: pin, powerPort: port });
+  const srv = http.createServer(async (req, res) => {
+    const send = (data, code = 200) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    const u = new URL(req.url, `http://127.0.0.1:${port}`);
+    if (u.pathname === '/api/power/health') {
+      return send({ ok: true, hostname: os.hostname(), platform: process.platform });
+    }
+    if (req.method === 'POST' && (u.pathname === '/api/power/sleep' || u.pathname === '/api/power/shutdown')) {
+      let raw = '';
+      for await (const c of req) raw += c;
+      const body = raw ? JSON.parse(raw) : {};
+      const provided = String(req.headers['x-power-pin'] || body.pin || '').trim();
+      if (provided !== pin) return send({ error: 'PIN de energía inválido.' }, 401);
+      const action = u.pathname.endsWith('/shutdown') ? 'shutdown' : 'sleep';
+      send({ ok: true, action, hostname: os.hostname(), message: `${action} ejecutado en ${os.hostname()}.` });
+      setTimeout(() => triggerLocalSleepOrShutdown(action), 400);
+      return;
+    }
+    send({ error: 'Not found' }, 404);
+  });
+  srv.listen(port, '0.0.0.0', () => {
+    console.log(`🌙 Agente de energía remota GameFin escuchando en 0.0.0.0:${port} (PIN activo)`);
+  });
+}
+
 // Run CLI only when executed directly
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('gamefin-client.mjs')) {
   try {
@@ -862,6 +1014,10 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       cmdEmulator();
     } else if (command === 'deps') {
       cmdDeps();
+    } else if (command === 'scan-stores') {
+      await cmdScanStores();
+    } else if (command === 'power-agent') {
+      cmdPowerAgent();
     } else {
       await ensureServer();
       if (command === 'list') {

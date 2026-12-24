@@ -91,9 +91,20 @@ export function getDb() {
       PRIMARY KEY (user_id, game_id)
     );
 
+    CREATE TABLE IF NOT EXISTS remote_queue (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+      target_device TEXT NOT NULL DEFAULT '*',
+      action TEXT NOT NULL DEFAULT 'install',
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_games_library ON games(library_id);
     CREATE INDEX IF NOT EXISTS idx_game_files_game ON game_files(game_id);
     CREATE INDEX IF NOT EXISTS idx_saves_game ON saves(game_id);
+    CREATE INDEX IF NOT EXISTS idx_remote_queue_status ON remote_queue(status);
   `);
 
   // Safe migrations for existing databases
@@ -106,6 +117,20 @@ export function getDb() {
   }
   if (!saveCols.includes('user_id')) {
     db.exec('ALTER TABLE saves ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;');
+  }
+
+  const gameCols = db.prepare('PRAGMA table_info(games)').all().map((c) => c.name);
+  if (!gameCols.includes('playtime_seconds')) {
+    db.exec('ALTER TABLE games ADD COLUMN playtime_seconds INTEGER NOT NULL DEFAULT 0;');
+  }
+  if (!gameCols.includes('last_played_at')) {
+    db.exec("ALTER TABLE games ADD COLUMN last_played_at TEXT DEFAULT '';");
+  }
+  if (!gameCols.includes('collection_tag')) {
+    db.exec("ALTER TABLE games ADD COLUMN collection_tag TEXT DEFAULT '';");
+  }
+  if (!gameCols.includes('sha256')) {
+    db.exec("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT '';");
   }
 
   dbInstance = db;

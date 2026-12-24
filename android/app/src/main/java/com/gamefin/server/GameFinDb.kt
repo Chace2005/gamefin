@@ -13,7 +13,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     context,
     File(context.filesDir, "gamefin.db").absolutePath,
     null,
-    3
+    4
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -124,9 +124,27 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             )
             """.trimIndent()
         )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS remote_queue (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+              target_device TEXT NOT NULL DEFAULT '*',
+              action TEXT NOT NULL DEFAULT 'install',
+              status TEXT NOT NULL DEFAULT 'pending',
+              created_at TEXT NOT NULL DEFAULT (datetime('now')),
+              updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """.trimIndent()
+        )
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_games_library ON games(library_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_game_files_game ON game_files(game_id)")
         db.execSQL("CREATE INDEX IF NOT EXISTS idx_saves_game ON saves(game_id)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS idx_remote_queue_status ON remote_queue(status)")
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN playtime_seconds INTEGER NOT NULL DEFAULT 0") }
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN last_played_at TEXT DEFAULT ''") }
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN collection_tag TEXT DEFAULT ''") }
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT ''") }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -161,6 +179,28 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
                 )
             }
             runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL") }
+        }
+        if (oldVersion < 4) {
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN playtime_seconds INTEGER NOT NULL DEFAULT 0") }
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN last_played_at TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN collection_tag TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT ''") }
+            runCatching {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS remote_queue (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                      target_device TEXT NOT NULL DEFAULT '*',
+                      action TEXT NOT NULL DEFAULT 'install',
+                      status TEXT NOT NULL DEFAULT 'pending',
+                      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """.trimIndent()
+                )
+            }
+            runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_remote_queue_status ON remote_queue(status)") }
         }
     }
 
@@ -613,6 +653,60 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
 
     fun deleteUser(id: Long): Int =
         writableDatabase.delete("users", "id = ?", arrayOf(id.toString()))
+
+    fun addPlaytime(gameId: Long, seconds: Long): JSONObject? {
+        writableDatabase.execSQL(
+            "UPDATE games SET playtime_seconds = COALESCE(playtime_seconds, 0) + ?, last_played_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
+            arrayOf(seconds.coerceAtLeast(0L), gameId)
+        )
+        return getGameRow(gameId)
+    }
+
+    fun setCollectionTag(gameId: Long, tag: String): JSONObject? {
+        val cv = ContentValues().apply { put("collection_tag", tag.take(32)) }
+        val rows = writableDatabase.update("games", cv, "id = ?", arrayOf(gameId.toString()))
+        return if (rows > 0) getGameRow(gameId) else null
+    }
+
+    fun setGameSha256(gameId: Long, sha256: String) {
+        val cv = ContentValues().apply { put("sha256", sha256) }
+        writableDatabase.update("games", cv, "id = ?", arrayOf(gameId.toString()))
+    }
+
+    fun enqueueRemoteTask(gameId: Long, targetDevice: String, action: String): JSONObject {
+        val cv = ContentValues().apply {
+            put("game_id", gameId)
+            put("target_device", targetDevice.ifBlank { "*" })
+            put("action", action.ifBlank { "install" })
+            put("status", "pending")
+        }
+        val id = writableDatabase.insertOrThrow("remote_queue", null, cv)
+        readableDatabase.rawQuery(
+            "SELECT q.*, g.title AS game_title FROM remote_queue q JOIN games g ON g.id = q.game_id WHERE q.id = ?",
+            arrayOf(id.toString())
+        ).use { c ->
+            return if (c.moveToFirst()) cursorToJson(c) else JSONObject().put("id", id)
+        }
+    }
+
+    fun listRemoteQueue(device: String, status: String = "pending"): JSONArray {
+        val arr = JSONArray()
+        val sql = if (device.isNotBlank()) {
+            "SELECT q.*, g.title AS game_title FROM remote_queue q JOIN games g ON g.id = q.game_id WHERE q.status = ? AND (q.target_device = '*' OR LOWER(q.target_device) = LOWER(?)) ORDER BY q.id ASC LIMIT 20"
+        } else {
+            "SELECT q.*, g.title AS game_title FROM remote_queue q JOIN games g ON g.id = q.game_id WHERE q.status = ? ORDER BY q.id ASC LIMIT 20"
+        }
+        val args = if (device.isNotBlank()) arrayOf(status, device) else arrayOf(status)
+        readableDatabase.rawQuery(sql, args).use { c ->
+            while (c.moveToNext()) arr.put(cursorToJson(c))
+        }
+        return arr
+    }
+
+    fun ackRemoteTask(id: Long, status: String): Boolean {
+        val cv = ContentValues().apply { put("status", status) }
+        return writableDatabase.update("remote_queue", cv, "id = ?", arrayOf(id.toString())) > 0
+    }
 
     private fun enrichGame(obj: JSONObject): JSONObject {
         val cover = obj.optString("cover_url", "")

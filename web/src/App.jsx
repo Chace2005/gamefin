@@ -26,6 +26,7 @@ export default function App() {
   const [selectedLibraryId, setSelectedLibraryId] = useState(null);
   const [search, setSearch] = useState('');
   const [gameType, setGameType] = useState('');
+  const [collectionFilter, setCollectionFilter] = useState('');
   const [sort, setSort] = useState('title');
 
   // Modals
@@ -103,6 +104,18 @@ export default function App() {
   }
 
   const currentLibrary = libraries.find((l) => l.id === selectedLibraryId);
+  const continuePlaying = games
+    .filter((g) => g.last_played_at || (g.playtime_seconds || 0) > 0 || g.collection_tag === 'playing')
+    .sort((a, b) => String(b.last_played_at || '').localeCompare(String(a.last_played_at || '')))
+    .slice(0, 6);
+
+  const visibleGames = games.filter((g) => {
+    if (!collectionFilter) return true;
+    if (collectionFilter === 'recent') {
+      return Boolean(g.last_played_at || (g.playtime_seconds || 0) > 0 || g.collection_tag === 'playing');
+    }
+    return g.collection_tag === collectionFilter;
+  });
 
   return (
     <div className="min-h-screen flex bg-jf-bg text-slate-100">
@@ -151,6 +164,19 @@ export default function App() {
                 <option value="rom">ROMs</option>
                 <option value="archive">Comprimidos</option>
                 <option value="external">Externos (Solo Saves)</option>
+              </select>
+
+              <select
+                value={collectionFilter}
+                onChange={(e) => setCollectionFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+              >
+                <option value="">Todas las colecciones</option>
+                <option value="recent">▶ Seguir Jugando</option>
+                <option value="playing">🎮 Jugando</option>
+                <option value="completed">✅ Terminados</option>
+                <option value="backlog">📌 Pendientes</option>
+                <option value="retro">👾 Retro</option>
               </select>
 
               <select
@@ -208,6 +234,24 @@ export default function App() {
             />
           ) : (
             <>
+              {!loading && activeView === 'all' && !search && !collectionFilter && continuePlaying.length > 0 && (
+                <div className="mb-7">
+                  <h3 className="text-sm font-semibold uppercase tracking-wider text-jf-cyan mb-3">
+                    ▶ Seguir Jugando
+                  </h3>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                    {continuePlaying.map((g) => (
+                      <GameCard
+                        key={`cont-${g.id}`}
+                        game={g}
+                        onClick={() => setSelectedGameId(g.id)}
+                        onToggleFavorite={handleToggleFavorite}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+
               <div className="mb-5 flex items-baseline justify-between">
                 <div>
                   <h2 className="text-xl font-bold text-white">
@@ -221,7 +265,7 @@ export default function App() {
                     <p className="text-xs text-slate-400 font-mono mt-0.5">{currentLibrary.path}</p>
                   )}
                 </div>
-                <span className="text-xs text-slate-400">{games.length} elementos</span>
+                <span className="text-xs text-slate-400">{visibleGames.length} elementos</span>
               </div>
 
               {loading ? (
@@ -233,7 +277,7 @@ export default function App() {
                     />
                   ))}
                 </div>
-              ) : games.length === 0 ? (
+              ) : visibleGames.length === 0 ? (
                 <div className="my-12 p-10 rounded-2xl border border-dashed border-jf-border bg-jf-surface/50 text-center max-w-lg mx-auto space-y-4">
                   <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-jf-cyan/20 to-jf-purple/20 border border-jf-border flex items-center justify-center mx-auto">
                     <Gamepad2 className="w-8 h-8 text-jf-cyan" />
@@ -262,7 +306,7 @@ export default function App() {
                 </div>
               ) : (
                 <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
-                  {games.map((g) => (
+                  {visibleGames.map((g) => (
                     <GameCard
                       key={g.id}
                       game={g}

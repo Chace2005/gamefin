@@ -854,6 +854,134 @@ class GameFinHttpServer(
                     call.respondJson(JSONObject().put("ok", true))
                 }
 
+                // Playtime, Collections, SHA-256 Integrity & Remote Install Queue (v0.8.0)
+                post("/api/games/{id}/playtime") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val body = runCatching { JSONObject(call.receiveText()) }.getOrDefault(JSONObject())
+                    val seconds = body.optLong("seconds", 0L).coerceAtLeast(0L)
+                    val updated = db.addPlaytime(id, seconds)
+                    if (updated == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    call.respondJson(JSONObject().put("ok", true).put("game", updated))
+                }
+
+                patch("/api/games/{id}/collection") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val body = runCatching { JSONObject(call.receiveText()) }.getOrDefault(JSONObject())
+                    val tag = body.optString("collection_tag", "").trim()
+                    val updated = db.setCollectionTag(id, tag)
+                    if (updated == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@patch
+                    }
+                    call.respondJson(JSONObject().put("ok", true).put("game", updated))
+                }
+
+                post("/api/games/{id}/verify") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val game = db.getGameRow(id)
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val absPath = game.optString("abs_path", "")
+                    val target = File(absPath)
+                    if (game.optString("game_type") == "external" || absPath.isBlank() || !target.exists()) {
+                        call.respondJson(
+                            JSONObject().put("error", "Este juego no tiene archivos en el disco del servidor."),
+                            HttpStatusCode.BadRequest
+                        )
+                        return@post
+                    }
+                    fun shaFile(f: File): String {
+                        val md = MessageDigest.getInstance("SHA-256")
+                        val buf = ByteArray(64 * 1024)
+                        FileInputStream(f).use { fis ->
+                            var len: Int
+                            while (fis.read(buf).also { len = it } > 0) md.update(buf, 0, len)
+                        }
+                        return md.digest().joinToString("") { "%02x".format(it) }
+                    }
+                    val computed = if (target.isFile) {
+                        shaFile(target)
+                    } else {
+                        val files = mutableListOf<File>()
+                        fun walk(d: File) {
+                            d.listFiles()?.forEach { c ->
+                                if (c.name.startsWith(".")) return@forEach
+                                if (c.isDirectory) walk(c) else if (c.isFile) files.add(c)
+                            }
+                        }
+                        walk(target)
+                        files.sortBy { it.absolutePath }
+                        val master = MessageDigest.getInstance("SHA-256")
+                        for (f in files) {
+                            val rel = f.relativeTo(target).path.replace("\\", "/")
+                            master.update("$rel:${shaFile(f)}\n".toByteArray())
+                        }
+                        master.digest().joinToString("") { "%02x".format(it) }
+                    }
+                    val expected = game.optString("sha256", "").trim()
+                    if (expected.isEmpty()) {
+                        db.setGameSha256(id, computed)
+                        call.respondJson(
+                            JSONObject()
+                                .put("ok", true)
+                                .put("status", "recorded")
+                                .put("sha256", computed)
+                                .put("message", "Huella SHA-256 calculada y guardada como referencia íntegra.")
+                        )
+                    } else {
+                        val matches = expected == computed
+                        call.respondJson(
+                            JSONObject()
+                                .put("ok", matches)
+                                .put("status", if (matches) "verified" else "corrupted")
+                                .put("sha256", computed)
+                                .put("expected_sha256", expected)
+                                .put(
+                                    "message",
+                                    if (matches) "✓ Integridad verificada: el respaldo coincide 100% con el SHA-256."
+                                    else "⚠ ALERTA: el respaldo cambió o está corrupto."
+                                )
+                        )
+                    }
+                }
+
+                post("/api/remote-queue") {
+                    val body = runCatching { JSONObject(call.receiveText()) }.getOrDefault(JSONObject())
+                    val gameId = body.optLong("game_id", 0L)
+                    if (db.getGameRow(gameId) == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val item = db.enqueueRemoteTask(
+                        gameId,
+                        body.optString("target_device", "*"),
+                        body.optString("action", "install")
+                    )
+                    call.respondJson(JSONObject().put("item", item), HttpStatusCode.Created)
+                }
+
+                get("/api/remote-queue") {
+                    val device = call.request.queryParameters["device"] ?: ""
+                    val status = call.request.queryParameters["status"] ?: "pending"
+                    call.respondJson(JSONObject().put("items", db.listRemoteQueue(device, status)))
+                }
+
+                post("/api/remote-queue/{id}/ack") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val body = runCatching { JSONObject(call.receiveText()) }.getOrDefault(JSONObject())
+                    val status = body.optString("status", "done")
+                    if (!db.ackRemoteTask(id, status)) {
+                        call.respondJson(JSONObject().put("error", "Tarea remota no encontrada."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    call.respondJson(JSONObject().put("ok", true).put("id", id).put("status", status))
+                }
+
                 // Embedded React Web UI served from Android assets/web/
                 get("{...}") {
                     val reqPath = call.request.path().trimStart('/')

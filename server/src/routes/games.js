@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
@@ -366,5 +367,157 @@ export default async function gamesRoutes(app) {
       }
     }
     return { checked: games.length, updated, errors };
+  });
+
+  // Record playtime (seconds) from Windows / Bazzite clients
+  app.post('/api/games/:id/playtime', async (req, reply) => {
+    const id = Number(req.params.id);
+    const seconds = Math.max(0, Math.round(Number(req.body?.seconds || 0)));
+    const db = getDb();
+    const existing = db.prepare('SELECT id, playtime_seconds FROM games WHERE id = ?').get(id);
+    if (!existing) return reply.code(404).send({ error: 'Juego no encontrado.' });
+
+    db.prepare(
+      `UPDATE games
+       SET playtime_seconds = COALESCE(playtime_seconds, 0) + ?,
+           last_played_at = datetime('now'),
+           updated_at = datetime('now')
+       WHERE id = ?`
+    ).run(seconds, id);
+
+    const updated = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    return { ok: true, game: enrichGameRow(updated) };
+  });
+
+  // Set collection tag (playing | completed | backlog | retro | '')
+  app.patch('/api/games/:id/collection', async (req, reply) => {
+    const id = Number(req.params.id);
+    const tag = String(req.body?.collection_tag || '').trim().slice(0, 32);
+    const db = getDb();
+    const res = db
+      .prepare("UPDATE games SET collection_tag = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(tag, id);
+    if (res.changes === 0) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    const updated = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    return { ok: true, game: enrichGameRow(updated) };
+  });
+
+  // Verify or record SHA-256 integrity checksum for a backup on the external drive
+  app.post('/api/games/:id/verify', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    if (game.game_type === 'external' || !game.abs_path || !fs.existsSync(game.abs_path)) {
+      return reply.code(400).send({ error: 'Este juego no tiene archivos en el disco del servidor.' });
+    }
+
+    const hashFile = (filePath) =>
+      new Promise((resolve, reject) => {
+        const h = crypto.createHash('sha256');
+        const s = fs.createReadStream(filePath);
+        s.on('data', (chunk) => h.update(chunk));
+        s.on('end', () => resolve(h.digest('hex')));
+        s.on('error', reject);
+      });
+
+    let computed = '';
+    const stat = fs.statSync(game.abs_path);
+    if (stat.isFile()) {
+      computed = await hashFile(game.abs_path);
+    } else {
+      // Deterministic hash over sorted relative file paths + their SHA-256
+      const files = [];
+      const walk = (dir) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          if (ent.name.startsWith('.')) continue;
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) walk(full);
+          else if (ent.isFile()) files.push(full);
+        }
+      };
+      walk(game.abs_path);
+      files.sort();
+      const master = crypto.createHash('sha256');
+      for (const f of files) {
+        const rel = path.relative(game.abs_path, f).replace(/\\/g, '/');
+        const fh = await hashFile(f);
+        master.update(`${rel}:${fh}\n`);
+      }
+      computed = master.digest('hex');
+    }
+
+    const expected = (game.sha256 || '').trim();
+    if (!expected) {
+      db.prepare("UPDATE games SET sha256 = ?, updated_at = datetime('now') WHERE id = ?").run(computed, id);
+      return {
+        ok: true,
+        status: 'recorded',
+        sha256: computed,
+        message: 'Huella SHA-256 calculada y guardada como referencia íntegra.',
+      };
+    }
+
+    const matches = expected === computed;
+    return {
+      ok: matches,
+      status: matches ? 'verified' : 'corrupted',
+      sha256: computed,
+      expected_sha256: expected,
+      message: matches
+        ? '✓ Integridad verificada: el respaldo del disco coincide 100% con el SHA-256 guardado.'
+        : '⚠ ALERTA: el archivo cambió o está corrupto (el SHA-256 no coincide con la referencia).',
+    };
+  });
+
+  // Remote install queue (e.g. queue install from phone web UI -> picked up by PC / Bazzite)
+  app.post('/api/remote-queue', async (req, reply) => {
+    const gameId = Number(req.body?.game_id);
+    const targetDevice = String(req.body?.target_device || '*').trim() || '*';
+    const action = String(req.body?.action || 'install').trim();
+    const db = getDb();
+    const game = db.prepare('SELECT id, title FROM games WHERE id = ?').get(gameId);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+
+    const info = db
+      .prepare('INSERT INTO remote_queue (game_id, target_device, action, status) VALUES (?, ?, ?, ?)')
+      .run(gameId, targetDevice, action, 'pending');
+    const item = db
+      .prepare(
+        `SELECT q.*, g.title AS game_title
+         FROM remote_queue q JOIN games g ON g.id = q.game_id
+         WHERE q.id = ?`
+      )
+      .get(Number(info.lastInsertRowid));
+    return reply.code(201).send({ item });
+  });
+
+  app.get('/api/remote-queue', async (req) => {
+    const device = String(req.query?.device || '').trim();
+    const status = String(req.query?.status || 'pending').trim();
+    const db = getDb();
+    let sql = `
+      SELECT q.*, g.title AS game_title
+      FROM remote_queue q JOIN games g ON g.id = q.game_id
+      WHERE q.status = ?
+    `;
+    const params = [status];
+    if (device) {
+      sql += " AND (q.target_device = '*' OR LOWER(q.target_device) = LOWER(?))";
+      params.push(device);
+    }
+    sql += ' ORDER BY q.id ASC LIMIT 20';
+    return { items: db.prepare(sql).all(...params) };
+  });
+
+  app.post('/api/remote-queue/:id/ack', async (req, reply) => {
+    const id = Number(req.params.id);
+    const status = String(req.body?.status || 'done').trim();
+    const db = getDb();
+    const res = db
+      .prepare("UPDATE remote_queue SET status = ?, updated_at = datetime('now') WHERE id = ?")
+      .run(status, id);
+    if (res.changes === 0) return reply.code(404).send({ error: 'Tarea remota no encontrada.' });
+    return { ok: true, id, status };
   });
 }

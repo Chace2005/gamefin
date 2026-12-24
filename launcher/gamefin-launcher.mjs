@@ -7,13 +7,19 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
+import { detectSaveConflict, expandSavePath } from '../client/save-sync.mjs';
+import { addShortcutToSteam } from '../client/steam-shortcuts.mjs';
+import { scanAllInstalledStoreGames } from '../client/store-scanner.mjs';
 import {
+  diagnoseStreamingConnection,
   getStreamingStatus,
   installStreamingTool,
   launchMoonlightAuto,
   loadStreamingConfig,
   saveStreamingConfig,
+  sendRemotePowerCommand,
   syncGamesToSunshine,
+  triggerLocalSleepOrShutdown,
 } from '../client/streaming.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -757,7 +763,7 @@ const HTML_UI = `<!doctype html>
       <div class="focused-meta">
         <span id="focusedIcon" class="cartridge-icon"></span>
         <span id="focusedTitle" class="focused-title">Cargando biblioteca...</span>
-        <span id="focusedSub" class="focused-sub"></span>
+        <span id="focusedSub" class="focused-sub" style="cursor:pointer" title="Clic o tecla C para etiquetar colección (Jugando / Terminado / Pendiente / Retro)" onclick="cycleFocusedCollection()"></span>
       </div>
 
       <div id="carouselWrap" class="carousel-wrap">
@@ -776,6 +782,9 @@ const HTML_UI = `<!doctype html>
         </button>
         <button class="dock-btn" onmouseenter="setDockLabel('Todos los Juegos (Buscar)')" onclick="openModal('libraryModal')" title="Todos los Juegos">
           <svg viewBox="0 0 24 24" fill="none" stroke="var(--hyb-icon-green)" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        </button>
+        <button class="dock-btn" onmouseenter="setDockLabel('Detectar juegos Steam / Epic / Xbox')" onclick="openStoreScan()" title="Detectar juegos Steam / Epic / Xbox">
+          <svg viewBox="0 0 24 24" fill="none" stroke="var(--hyb-icon-orange)" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/><path d="M8 11h6M11 8v6"/></svg>
         </button>
         <button class="dock-btn" onmouseenter="setDockLabel('Remote Play (Sunshine / Moonlight)')" onclick="openStreamModal()" title="Streaming PC -> Bazzite (Sunshine / Moonlight)">
           <svg viewBox="0 0 24 24" fill="none" stroke="#32acb3" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><polygon points="10 7 15 10 10 13 10 7" fill="#32acb3"/></svg>
@@ -887,12 +896,23 @@ const HTML_UI = `<!doctype html>
 
         <div class="field-row">
           <input id="streamWolMac" type="text" placeholder="MAC de la PC Gamer para encenderla a distancia (ej: AA:BB:CC:DD:EE:FF)" />
-          <button class="action-btn sec" onclick="wakeHostPc()">⚡ Encender PC (Wake-on-LAN)</button>
+          <button class="action-btn sec" onclick="wakeHostPc()">⚡ Encender PC (WoL)</button>
         </div>
+
+        <div class="field-row">
+          <input id="streamPowerPin" type="text" placeholder="PIN de energía remota (ej: 1234 — el mismo en PC Host y Bazzite)" />
+          <button class="action-btn sec" onclick="sleepHostPc()">🌙 Suspender PC</button>
+          <button class="action-btn sec" onclick="diagnoseStreamNet()">📶 Diagnosticar Red / Tailscale</button>
+        </div>
+        <div id="streamDiagBox" style="display:none;font-size:12px;padding:10px 14px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-cyan);color:var(--hyb-text)"></div>
 
         <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
           <input id="streamAutoRes" type="checkbox" checked style="width:16px;height:16px;accent-color:#32acb3" />
           <span>Ajustar automáticamente la resolución del monitor de la PC Host a la de Bazzite (reduce carga de GPU y restaura al salir)</span>
+        </label>
+        <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
+          <input id="streamAutoSleep" type="checkbox" style="width:16px;height:16px;accent-color:#32acb3" />
+          <span>Suspender automáticamente la PC Gamer al cerrar Moonlight (ahorra electricidad jugando fuera de casa)</span>
         </label>
 
         <div class="field-row">
@@ -909,6 +929,26 @@ const HTML_UI = `<!doctype html>
             <button id="btnInstallSunshine" class="action-btn sec" onclick="installStreamPkg('sunshine')">⬇ Instalar Sunshine</button>
           </div>
           <div id="streamNotice" style="font-size:12px;color:#34d399"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Save Conflict Resolution Modal (Offline Protection) -->
+  <div id="conflictModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>🛡 Conflicto de Partida Guardada (Modo Offline)</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cancelar</button>
+      </div>
+      <div class="modal-body">
+        <div id="conflictDesc" style="font-size:13px;color:var(--hyb-text)">
+          Detectamos cambios tanto en esta PC/Bazzite como en el servidor/Google Drive. Elegí qué partida querés usar (siempre guardamos un respaldo local antes):
+        </div>
+        <div id="conflictCompare" style="display:grid;grid-template-columns:1fr 1fr;gap:12px"></div>
+        <div class="field-row">
+          <button class="action-btn" onclick="resolveConflictPlay('cloud')">📥 Usar partida de la Nube / Drive</button>
+          <button class="action-btn sec" onclick="resolveConflictPlay('local')">💾 Conservar partida Local y subirla</button>
         </div>
       </div>
     </div>
@@ -935,7 +975,7 @@ const HTML_UI = `<!doctype html>
   <div id="serverModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
     <div class="modal">
       <div class="modal-header">
-        <h2>Servidor GameFin en Red Local (LAN)</h2>
+        <h2>Servidor GameFin e Integración Steam</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
@@ -945,18 +985,55 @@ const HTML_UI = `<!doctype html>
           <button class="action-btn sec" onclick="discoverLan()">📡 Buscar en LAN</button>
         </div>
         <div id="lanStatusMsg" style="font-size:13px;color:var(--hyb-muted)"></div>
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">🎮 Steam Gaming Mode (Bazzite / SteamOS)</strong>
+          <div class="field-row">
+            <button class="action-btn sec" onclick="addGameFinToSteam()">🎮 Añadir GameFin Duo a Steam (1-clic)</button>
+          </div>
+          <div id="steamShortcutMsg" style="font-size:12px;color:#34d399"></div>
+        </div>
       </div>
     </div>
   </div>
 
-  <!-- All Games / Search Modal -->
-  <div id="libraryModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
-    <div class="modal" style="width:min(960px,94vw)">
+  <!-- Steam / Epic / Microsoft Store Auto-Detect Modal -->
+  <div id="storeScanModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal" style="width:min(860px,94vw)">
       <div class="modal-header">
-        <h2>Todos los Juegos</h2>
+        <h2>🔍 Juegos de Steam / Epic / Xbox detectados</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
+        <div id="storeScanSummary" style="font-size:13px;color:var(--hyb-muted)">Buscando juegos instalados...</div>
+        <div class="field-row">
+          <button class="action-btn sec" onclick="toggleAllStoreGames(true)">Marcar todos</button>
+          <button class="action-btn sec" onclick="toggleAllStoreGames(false)">Desmarcar</button>
+          <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input id="storeSyncSunshine" type="checkbox" checked /> Exportar también a Sunshine (Moonlight)</label>
+        </div>
+        <div id="storeScanList" style="display:flex;flex-direction:column;gap:6px;max-height:48vh;overflow:auto"></div>
+        <div class="field-row">
+          <button class="action-btn" onclick="importStoreGames()">⬆ Importar a GameFin (Saves + Moonlight)</button>
+        </div>
+        <div id="storeScanMsg" style="font-size:12px;color:#34d399;white-space:pre-line"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- All Games / Search & Collections Modal -->
+  <div id="libraryModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal" style="width:min(960px,94vw)">
+      <div class="modal-header">
+        <h2>Todos los Juegos y Colecciones</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <div class="field-row">
+          <button class="action-btn sec" onclick="setCollectionFilter('all')">Todos</button>
+          <button class="action-btn sec" onclick="setCollectionFilter('recent')">⏱ Seguir Jugando</button>
+          <button class="action-btn sec" onclick="setCollectionFilter('playing')">🎮 Jugando</button>
+          <button class="action-btn sec" onclick="setCollectionFilter('completed')">✅ Terminados</button>
+          <button class="action-btn sec" onclick="setCollectionFilter('retro')">👾 Retro</button>
+        </div>
         <input id="searchInput" type="text" placeholder="Buscar por nombre o plataforma..." oninput="renderAllGrid()" />
         <div id="allGrid" class="all-grid"></div>
       </div>
@@ -1172,9 +1249,13 @@ const HTML_UI = `<!doctype html>
 
       const active = state.games[state.selectedIndex];
       const activeInstalled = Boolean(state.installed[String(active.id)]);
+      const playtimeHrs = active.playtime_seconds ? (active.playtime_seconds / 3600).toFixed(1) + ' h' : '';
+      const tagMap = { playing: '🎮 Jugando', completed: '✅ Terminado', backlog: '📌 Pendiente', retro: '👾 Retro' };
+      const tagLabel = tagMap[active.collection_tag] || '';
       document.getElementById('focusedTitle').textContent = active.title;
       document.getElementById('focusedSub').textContent =
-        active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0);
+        active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0) +
+        (playtimeHrs ? ' • ⏱ ' + playtimeHrs : '') + (tagLabel ? ' • ' + tagLabel : '');
       document.getElementById('focusedIcon').className = 'cartridge-icon' + (activeInstalled ? '' : ' cloud');
       document.getElementById('primaryActionText').textContent = activeInstalled
         ? 'Jugar (Cloud Sync)'
@@ -1233,6 +1314,8 @@ const HTML_UI = `<!doctype html>
       else selectIndex(idx);
     }
 
+    let pendingConflictGameId = null;
+
     async function activateFocused() {
       const g = state.games[state.selectedIndex];
       if (!g) return;
@@ -1251,7 +1334,33 @@ const HTML_UI = `<!doctype html>
         await loadGames();
         return;
       }
+      if (isInst) {
+        try {
+          const chk = await api('/launcher/api/saves/check-conflict/' + g.id);
+          if (chk.hasConflict) {
+            pendingConflictGameId = g.id;
+            const localDate = chk.local?.latestMtimeMs ? new Date(chk.local.latestMtimeMs).toLocaleString() : 'Desconocida';
+            const cloudDate = chk.cloud?.created_at || 'Desconocida';
+            document.getElementById('conflictCompare').innerHTML =
+              '<div style="padding:12px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)">' +
+              '<strong>💾 Esta PC / Bazzite (Local)</strong><div style="font-size:12px;color:var(--hyb-muted);margin-top:4px">' +
+              'Fecha: ' + localDate + '<br>Archivos: ' + (chk.local?.fileCount || 0) + ' (' + fmtBytes(chk.local?.totalBytes || 0) + ')</div></div>' +
+              '<div style="padding:12px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-cyan)">' +
+              '<strong>☁ Servidor / Google Drive</strong><div style="font-size:12px;color:var(--hyb-muted);margin-top:4px">' +
+              'Fecha: ' + cloudDate + '<br>Dispositivo: ' + (chk.cloud?.device_name || 'Nube') + ' (' + fmtBytes(chk.cloud?.size_bytes || 0) + ')</div></div>';
+            openModal('conflictModal');
+            return;
+          }
+        } catch {}
+      }
       runAction(isInst ? 'play' : 'install', g.id);
+    }
+
+    function resolveConflictPlay(policy) {
+      const id = pendingConflictGameId;
+      pendingConflictGameId = null;
+      closeModals();
+      if (id) runAction('play', id, policy);
     }
 
     async function uninstallFocused() {
@@ -1262,10 +1371,10 @@ const HTML_UI = `<!doctype html>
       await loadGames();
     }
 
-    async function runAction(type, gameId) {
+    async function runAction(type, gameId, conflictPolicy = 'cloud') {
       const res = await api('/launcher/api/action', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ type, gameId })
+        body: JSON.stringify({ type, gameId, conflictPolicy })
       });
       state.activeTask = res.task;
       document.getElementById('taskTitle').textContent =
@@ -1289,19 +1398,31 @@ const HTML_UI = `<!doctype html>
       else await loadGames();
     }
 
+    let collectionFilter = 'all';
+    function setCollectionFilter(f) {
+      collectionFilter = f;
+      renderAllGrid();
+    }
+
     function renderAllGrid() {
       const q = (document.getElementById('searchInput').value || '').trim().toLowerCase();
-      const list = state.games
-        .map((g, idx) => ({ g, idx }))
-        .filter(({ g }) => !q || g.title.toLowerCase().includes(q) || (g.platform || '').toLowerCase().includes(q));
+      let list = state.games.map((g, idx) => ({ g, idx }));
+      if (collectionFilter === 'recent') {
+        list = list.filter(({ g }) => g.last_played_at || g.playtime_seconds > 0)
+          .sort((a, b) => String(b.g.last_played_at || '').localeCompare(String(a.g.last_played_at || '')));
+      } else if (collectionFilter !== 'all') {
+        list = list.filter(({ g }) => (g.collection_tag || '').toLowerCase() === collectionFilter);
+      }
+      list = list.filter(({ g }) => !q || g.title.toLowerCase().includes(q) || (g.platform || '').toLowerCase().includes(q));
       document.getElementById('allGrid').innerHTML = list.map(({ g, idx }) => {
         const c = coverUrlOf(g);
+        const hrs = g.playtime_seconds ? ' • ' + (g.playtime_seconds / 3600).toFixed(1) + 'h' : '';
         return \`
           <div class="mini-tile" onclick="selectIndex(\${idx});closeModals()">
             \${c ? \`<img src="\${c}" loading="lazy" />\` : \`<div style="aspect-ratio:1/1;display:flex;align-items:center;justify-content:center;padding:10px;text-align:center;font-size:12px">\${g.title}</div>\`}
-            <div class="mini-name">\${g.title}</div>
+            <div class="mini-name">\${g.title}\${hrs}</div>
           </div>\`;
-      }).join('') || '<p style="color:var(--hyb-muted)">Sin resultados.</p>';
+      }).join('') || '<p style="color:var(--hyb-muted)">Sin resultados en esta colección.</p>';
     }
 
     async function saveEmulator() {
@@ -1393,6 +1514,8 @@ const HTML_UI = `<!doctype html>
         document.getElementById('streamRemoteBitrate').value = String(cfg.remoteBitrateKbps || '10000');
         document.getElementById('streamRemoteCodec').value = String(cfg.remoteCodec || 'hevc');
         document.getElementById('streamWolMac').value = cfg.wolMac || '';
+        document.getElementById('streamPowerPin').value = cfg.powerPin || '';
+        document.getElementById('streamAutoSleep').checked = Boolean(cfg.autoSleepOnExit);
         const ml = state.streaming.moonlight;
         const sun = state.streaming.sunshine;
         document.getElementById('streamStatusBox').innerHTML =
@@ -1425,11 +1548,13 @@ const HTML_UI = `<!doctype html>
           remoteBitrateKbps: Number(document.getElementById('streamRemoteBitrate').value),
           remoteCodec: document.getElementById('streamRemoteCodec').value,
           wolMac: document.getElementById('streamWolMac').value.trim(),
+          powerPin: document.getElementById('streamPowerPin').value.trim(),
+          autoSleepOnExit: document.getElementById('streamAutoSleep').checked,
         }),
       });
       await loadStreamingStatus();
       document.getElementById('streamNotice').textContent =
-        '✓ Guardado (LAN + Tailscale Auto-Switch + WoL). Pulsá [L] en cualquier juego.';
+        '✓ Guardado (LAN + Tailscale Auto-Switch + WoL + Suspensión remota).';
     }
 
     async function wakeHostPc() {
@@ -1446,6 +1571,103 @@ const HTML_UI = `<!doctype html>
         document.getElementById('streamNotice').textContent =
           '⚡ ' + (res.message || 'Paquete Wake-on-LAN enviado. Esperá 15-20s a que encienda la PC.');
       }
+    }
+
+    async function sleepHostPc() {
+      if (!confirm('¿Suspender tu PC Gamer remotamente ahora?')) return;
+      document.getElementById('streamNotice').textContent = '🌙 Enviando orden de suspensión segura...';
+      const res = await api('/launcher/api/streaming/sleep', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'sleep', pin: document.getElementById('streamPowerPin').value.trim() }),
+      });
+      document.getElementById('streamNotice').textContent = res.error
+        ? '✖ ' + res.error
+        : '🌙 ' + (res.message || 'PC Host entrando en suspensión.');
+    }
+
+    let lastDiag = null;
+    async function diagnoseStreamNet() {
+      const box = document.getElementById('streamDiagBox');
+      box.style.display = 'block';
+      box.textContent = '📶 Midiendo latencia LAN / Tailscale (Direct P2P vs DERP Relay)...';
+      const d = await api('/launcher/api/streaming/diagnose');
+      lastDiag = d;
+      box.innerHTML =
+        '<div><strong>' + d.summary + '</strong></div>' +
+        '<div style="margin-top:6px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">' +
+        '<span>LAN: ' + (d.lanLatencyMs != null ? d.lanLatencyMs + ' ms' : 'Offline') + '</span> • ' +
+        '<span>Tailscale: ' + (d.tsLatencyMs != null ? d.tsLatencyMs + ' ms' : 'Offline') + '</span>' +
+        (d.tailscale?.mode && d.tailscale.mode !== 'unknown' ? ' • <span>Modo TS: ' + d.tailscale.mode + '</span>' : '') +
+        '<button class="action-btn" style="padding:4px 10px;font-size:12px" onclick="applyDiagBitrate()">✨ Aplicar recomendado</button>' +
+        '</div>';
+    }
+
+    async function applyDiagBitrate() {
+      if (!lastDiag) return;
+      if (lastDiag.activeMode === 'tailscale') {
+        document.getElementById('streamRemoteBitrate').value = String(lastDiag.recommendedBitrateKbps);
+        document.getElementById('streamRemoteRes').value = lastDiag.recommendedResolution;
+        document.getElementById('streamRemoteCodec').value = lastDiag.recommendedCodec;
+      } else {
+        document.getElementById('streamBitrate').value = String(lastDiag.recommendedBitrateKbps);
+        document.getElementById('streamRes').value = lastDiag.recommendedResolution;
+      }
+      await saveStreamCfg();
+    }
+
+    async function addGameFinToSteam() {
+      document.getElementById('steamShortcutMsg').textContent = 'Agregando GameFin Duo a Steam Gaming Mode...';
+      const res = await api('/launcher/api/steam/add-launcher', { method: 'POST' });
+      document.getElementById('steamShortcutMsg').textContent = res.error ? '✖ ' + res.error : res.message;
+    }
+
+    let storeScanGames = [];
+    function escHtml(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+    async function openStoreScan() {
+      openModal('storeScanModal');
+      document.getElementById('storeScanSummary').textContent = '🔍 Buscando juegos de Steam, Epic Games y Microsoft/Xbox...';
+      document.getElementById('storeScanList').innerHTML = '';
+      document.getElementById('storeScanMsg').textContent = '';
+      const res = await api('/launcher/api/stores/scan');
+      if (res.error) {
+        document.getElementById('storeScanSummary').textContent = '✖ ' + res.error;
+        return;
+      }
+      storeScanGames = res.games || [];
+      const icons = {
+        Steam: '🟦 Steam',
+        'Epic Games': '⬛ Epic Games',
+        'Epic Games (Heroic)': '⬛ Epic (Heroic)',
+        'Microsoft / Xbox': '🟩 Xbox / Microsoft',
+      };
+      document.getElementById('storeScanSummary').textContent =
+        'Encontrados ' + res.total + ' juegos • Steam: ' + res.counts.steam + ' • Epic: ' + res.counts.epic + ' • Microsoft/Xbox: ' + res.counts.microsoft +
+        (res.alreadyImported ? ' • Ya importados: ' + res.alreadyImported : '');
+      document.getElementById('storeScanList').innerHTML = storeScanGames.map((g, i) =>
+        '<label style="display:flex;gap:10px;align-items:center;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)">' +
+        '<input type="checkbox" class="store-chk" data-idx="' + i + '" ' + (g.imported ? '' : 'checked') + ' />' +
+        (g.cover_url ? '<img src="' + escHtml(g.cover_url) + '" style="width:72px;height:34px;object-fit:cover;border-radius:6px" onerror="this.style.display=\\'none\\'" />' : '') +
+        '<div style="flex:1;min-width:0"><strong>' + escHtml(g.title) + '</strong>' + (g.imported ? ' <span style="color:#34d399;font-size:11px">✓ ya en GameFin</span>' : '') +
+        '<div style="font-size:11px;color:var(--hyb-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + (icons[g.store] || g.store) + ' • ' + escHtml(g.exe || g.dir || '') + '</div></div></label>'
+      ).join('') || '<div style="color:var(--hyb-muted)">No se detectaron juegos instalados en esta PC.</div>';
+    }
+    function toggleAllStoreGames(on) {
+      document.querySelectorAll('.store-chk').forEach((c) => { c.checked = on; });
+    }
+    async function importStoreGames() {
+      const picked = Array.from(document.querySelectorAll('.store-chk:checked')).map((c) => storeScanGames[Number(c.dataset.idx)]);
+      if (!picked.length) { document.getElementById('storeScanMsg').textContent = 'Marcá al menos un juego.'; return; }
+      document.getElementById('storeScanMsg').textContent = '⬆ Importando ' + picked.length + ' juegos a GameFin...';
+      const res = await api('/launcher/api/stores/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ games: picked, syncSunshine: document.getElementById('storeSyncSunshine').checked }),
+      });
+      document.getElementById('storeScanMsg').textContent = res.error ? '✖ ' + res.error : res.message;
+      if (!res.error) await loadGames();
     }
 
     async function runStreamAction(action, appName = 'Desktop') {
@@ -1496,6 +1718,21 @@ const HTML_UI = `<!doctype html>
       pollTask();
     }
 
+    async function cycleFocusedCollection() {
+      const g = state.games[state.selectedIndex];
+      if (!g || !state.server) return;
+      const order = ['', 'playing', 'completed', 'backlog', 'retro'];
+      const cur = g.collection_tag || '';
+      const next = order[(order.indexOf(cur) + 1) % order.length];
+      await api('/launcher/api/collection/' + g.id, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_tag: next }),
+      });
+      g.collection_tag = next;
+      renderCarousel();
+    }
+
     // Keyboard navigation (Switch 2 style)
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { closeModals(); return; }
@@ -1505,6 +1742,7 @@ const HTML_UI = `<!doctype html>
       else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activateFocused(); }
       else if (e.key.toLowerCase() === 'l') { streamFocusedGame(); }
       else if (e.key.toLowerCase() === 'r') { openDepsModal(); }
+      else if (e.key.toLowerCase() === 'c') { cycleFocusedCollection(); }
       else if (e.key.toLowerCase() === 'x' || e.key.toLowerCase() === 'd') { uninstallFocused(); }
       else if (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 's') { e.preventDefault(); openModal('libraryModal'); }
     });
@@ -1601,6 +1839,9 @@ const server = http.createServer(async (req, res) => {
       const cfg = readJson(CONFIG_PATH, {});
       const argsList = [body.type, String(body.gameId)];
       if (cfg.server) argsList.push('--server', cfg.server);
+      if (body.type === 'play' && ['local', 'cloud'].includes(body.conflictPolicy)) {
+        argsList.push('--conflict', body.conflictPolicy);
+      }
       const task = runClientTask(body.type, body.gameId, argsList);
       return json({ task });
     }
@@ -1654,7 +1895,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/streaming/config' && req.method === 'POST') {
       const body = await readBody(req);
-      return json({ ok: true, config: saveStreamingConfig(body) });
+      const saved = saveStreamingConfig(body);
+      ensurePowerAgentServer();
+      return json({ ok: true, config: saved });
     }
     if (url.pathname === '/launcher/api/streaming/sync-sunshine' && req.method === 'POST') {
       const cfg = readJson(CONFIG_PATH, {});
@@ -1672,6 +1915,19 @@ const server = http.createServer(async (req, res) => {
         child,
         `[${modeLabel} -> ${route.targetIp}]\n▶ ${command}`
       );
+      child.on('close', async () => {
+        const sc = loadStreamingConfig();
+        if (sc.autoSleepOnExit && sc.powerPin && (body.action || 'stream') === 'stream') {
+          try {
+            task.logs.push('🌙 Sesión terminada: suspendiendo la PC Host en 15 s...');
+            await new Promise((r) => setTimeout(r, 15000));
+            await sendRemotePowerCommand('sleep', sc);
+            task.logs.push('✓ PC Host suspendida.');
+          } catch (err) {
+            task.logs.push(`⚠ No se pudo suspender la PC Host: ${err.message}`);
+          }
+        }
+      });
       return json({ task, route: { mode: route.mode, targetIp: route.targetIp } });
     }
     if (url.pathname === '/launcher/api/streaming/wol' && req.method === 'POST') {
@@ -1723,6 +1979,173 @@ const server = http.createServer(async (req, res) => {
       const task = attachChildTask('install-stream', tool, child, `⬇ Instalando ${tool}...`);
       return json({ task });
     }
+    if (url.pathname.startsWith('/launcher/api/saves/check-conflict/')) {
+      const id = url.pathname.split('/').pop();
+      try {
+        const cfg = readJson(CONFIG_PATH, {});
+        const entry = readJson(REGISTRY_PATH, {})[id];
+        if (!cfg.server || !entry) return json({ hasConflict: false, reason: 'not_installed' });
+        const r = await fetch(`${cfg.server}/api/games/${id}/saves`, { signal: AbortSignal.timeout(4000) });
+        const data = await r.json();
+        const latest = (data.saves || [])[0] || null;
+        const rawPath = entry.savePath || data.game?.save_path_hint || '';
+        const localPath = expandSavePath(rawPath, entry.dir || '');
+        if (!localPath || /%[A-Za-z_]+%/.test(localPath)) return json({ hasConflict: false, reason: 'no_save_path' });
+        return json(detectSaveConflict(id, localPath, latest));
+      } catch (err) {
+        return json({ hasConflict: false, reason: 'error', error: err.message });
+      }
+    }
+    if (url.pathname === '/launcher/api/streaming/sleep' && req.method === 'POST') {
+      const body = await readBody(req);
+      if (body.pin) saveStreamingConfig({ powerPin: String(body.pin).trim() });
+      try {
+        const r = await sendRemotePowerCommand(body.action === 'shutdown' ? 'shutdown' : 'sleep', loadStreamingConfig());
+        return json({ ok: true, ...r });
+      } catch (err) {
+        return json({ error: err.message }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/streaming/diagnose') {
+      return json(await diagnoseStreamingConnection(loadStreamingConfig()));
+    }
+    if (url.pathname === '/launcher/api/steam/add-launcher' && req.method === 'POST') {
+      const iconCandidates = [
+        path.resolve(__dirname, '../appimage/gamefin-duo.png'),
+        path.resolve(__dirname, '../gamefin-duo.png'),
+      ];
+      const iconPath = iconCandidates.find((p) => fs.existsSync(p)) || '';
+      let exe;
+      let startDir;
+      let launchOptions = '';
+      const vbs = path.resolve(__dirname, '../windows/GameFin-Duo.vbs');
+      if (process.env.APPIMAGE) {
+        exe = process.env.APPIMAGE;
+        startDir = path.dirname(exe);
+      } else if (process.platform === 'win32' && fs.existsSync(vbs)) {
+        exe = 'wscript.exe';
+        startDir = path.dirname(vbs);
+        launchOptions = `"${vbs}"`;
+      } else {
+        exe = process.execPath;
+        startDir = path.resolve(__dirname, '..');
+        launchOptions = `"${path.resolve(__dirname, 'gamefin-launcher.mjs')}"`;
+      }
+      try {
+        return json(addShortcutToSteam({ appName: 'GameFin Duo', exe, startDir, launchOptions, iconPath, tags: ['GameFin'] }));
+      } catch (err) {
+        return json({ error: err.message }, 400);
+      }
+    }
+    if (url.pathname === '/launcher/api/stores/scan') {
+      const result = scanAllInstalledStoreGames();
+      const reg = readJson(REGISTRY_PATH, {});
+      const importedKeys = new Set(
+        Object.values(reg)
+          .filter((e) => e.storeKey)
+          .map((e) => e.storeKey)
+      );
+      let alreadyImported = 0;
+      for (const g of result.games) {
+        g.imported = importedKeys.has(`${g.store}:${g.storeId}`);
+        if (g.imported) alreadyImported += 1;
+      }
+      return json({ ...result, alreadyImported });
+    }
+    if (url.pathname === '/launcher/api/stores/import' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = readJson(CONFIG_PATH, {});
+      if (!cfg.server) return json({ error: 'Conectá primero tu servidor GameFin (botón Servidor).' }, 400);
+      const games = Array.isArray(body.games) ? body.games : [];
+      const reg = readJson(REGISTRY_PATH, {});
+      const existingByKey = new Map(
+        Object.entries(reg)
+          .filter(([, e]) => e.storeKey)
+          .map(([id, e]) => [e.storeKey, id])
+      );
+      let created = 0;
+      let updated = 0;
+      const errors = [];
+      for (const g of games) {
+        if (!g?.title) continue;
+        const storeKey = `${g.store}:${g.storeId}`;
+        try {
+          let gameId = existingByKey.get(storeKey);
+          let savePath = gameId ? reg[gameId].savePath || '' : '';
+          if (!gameId) {
+            const r = await fetch(`${cfg.server}/api/games/external`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                title: g.title,
+                platform: g.platform || 'PC',
+                cover_url: g.cover_url || '',
+                backdrop_url: g.backdrop_url || '',
+                notes: g.notes || `Importado desde ${g.store}`,
+              }),
+            });
+            const data = await r.json();
+            if (!r.ok || !data.game?.id) throw new Error(data.error || `HTTP ${r.status}`);
+            gameId = String(data.game.id);
+            savePath = data.game.save_path_hint || '';
+            if (!savePath) {
+              try {
+                const sr = await fetch(`${cfg.server}/api/games/${gameId}/detect-save-path`);
+                const sd = await sr.json();
+                savePath = sd.suggestions?.[0]?.path || '';
+              } catch {
+                // ignore
+              }
+            }
+            created += 1;
+          } else {
+            updated += 1;
+          }
+          reg[gameId] = {
+            ...(reg[gameId] || {}),
+            title: g.title,
+            dir: g.dir || (g.exe ? path.dirname(g.exe) : ''),
+            exe: g.exe || '',
+            savePath,
+            external: true,
+            store: g.store,
+            storeId: g.storeId,
+            storeKey,
+            updatedAt: new Date().toISOString(),
+          };
+        } catch (err) {
+          errors.push(`${g.title}: ${err.message}`);
+        }
+      }
+      writeJson(REGISTRY_PATH, reg);
+      let sunshineMsg = '';
+      if (body.syncSunshine) {
+        try {
+          const s = syncGamesToSunshine(reg, CLIENT_SCRIPT, cfg.server);
+          sunshineMsg = s.error ? `\n⚠ Sunshine: ${s.error}` : `\n🌙 Sunshine/Moonlight: ${s.message || 'apps exportadas.'}`;
+        } catch (err) {
+          sunshineMsg = `\n⚠ Sunshine: ${err.message}`;
+        }
+      }
+      const message =
+        `✓ ${created} juegos nuevos importados, ${updated} actualizados.` +
+        (errors.length ? `\n✖ Errores: ${errors.join('; ')}` : '') +
+        sunshineMsg +
+        '\n💾 Sus partidas se respaldan al disco del servidor y a Google Drive al cerrar cada juego desde GameFin.';
+      return json({ ok: true, created, updated, errors, message });
+    }
+    if (url.pathname.startsWith('/launcher/api/collection/') && (req.method === 'POST' || req.method === 'PATCH')) {
+      const id = url.pathname.split('/').pop();
+      const body = await readBody(req);
+      const cfg = readJson(CONFIG_PATH, {});
+      if (!cfg.server) return json({ error: 'Servidor no configurado.' }, 400);
+      const r = await fetch(`${cfg.server}/api/games/${id}/collection`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ collection_tag: String(body.collection_tag || '') }),
+      });
+      return json(await r.json(), r.status);
+    }
     if (url.pathname === '/launcher/api/emulators' && req.method === 'POST') {
       const body = await readBody(req);
       const emus = readJson(EMULATORS_PATH, {});
@@ -1737,9 +2160,109 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+let powerServer = null;
+let powerServerPort = null;
+
+function ensurePowerAgentServer() {
+  const sc = loadStreamingConfig();
+  const pin = String(sc.powerPin || '').trim();
+  const port = Number(sc.powerPort) || 8096;
+  if (!pin) {
+    if (powerServer) {
+      try { powerServer.close(); } catch {}
+      powerServer = null;
+      powerServerPort = null;
+    }
+    return;
+  }
+  if (powerServer && powerServerPort === port) return;
+  if (powerServer) {
+    try { powerServer.close(); } catch {}
+    powerServer = null;
+  }
+  powerServerPort = port;
+  powerServer = http.createServer(async (req, res) => {
+    const send = (data, code = 200) => {
+      res.writeHead(code, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(data));
+    };
+    const u = new URL(req.url, `http://127.0.0.1:${port}`);
+    if (u.pathname === '/api/power/health') {
+      return send({ ok: true, hostname: os.hostname(), platform: process.platform });
+    }
+    if (req.method === 'POST' && (u.pathname === '/api/power/sleep' || u.pathname === '/api/power/shutdown')) {
+      const currentPin = String(loadStreamingConfig().powerPin || '').trim();
+      const body = await readBody(req).catch(() => ({}));
+      const provided = String(req.headers['x-power-pin'] || body.pin || '').trim();
+      if (!currentPin || provided !== currentPin) {
+        return send({ error: 'PIN de energía inválido.' }, 401);
+      }
+      const action = u.pathname.endsWith('/shutdown') ? 'shutdown' : 'sleep';
+      const label = action === 'shutdown' ? 'Apagando' : 'Suspendiendo';
+      send({ ok: true, action, hostname: os.hostname(), message: `${label} ${os.hostname()}...` });
+      setTimeout(() => triggerLocalSleepOrShutdown(action), 400);
+      return;
+    }
+    send({ error: 'Not found' }, 404);
+  });
+  powerServer.on('error', (err) => {
+    console.warn(`⚠ Agente de energía remota no pudo abrir puerto ${port}: ${err.message}`);
+    powerServer = null;
+    powerServerPort = null;
+  });
+  powerServer.listen(port, '0.0.0.0', () => {
+    console.log(`🌙 Agente de energía remota activo en 0.0.0.0:${port} (protegido con PIN)`);
+  });
+}
+
+const activeQueueIds = new Set();
+async function pollRemoteInstallQueue() {
+  try {
+    const cfg = readJson(CONFIG_PATH, {});
+    if (!cfg.server) return;
+    const host = os.hostname();
+    const r = await fetch(
+      `${cfg.server}/api/remote-queue?device=${encodeURIComponent(host)}&status=pending`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    if (!r.ok) return;
+    const data = await r.json();
+    for (const item of data.items || []) {
+      if (activeQueueIds.has(item.id)) continue;
+      if (item.action !== 'install') continue;
+      activeQueueIds.add(item.id);
+      await fetch(`${cfg.server}/api/remote-queue/${item.id}/ack`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: 'running' }),
+      }).catch(() => {});
+      console.log(`📱 Instalación remota recibida desde la web: #${item.game_id} (${item.game_title || ''})`);
+      const task = runClientTask('install', item.game_id, ['install', String(item.game_id), '--server', cfg.server]);
+      const watch = setInterval(async () => {
+        if (task.status === 'done' || task.status === 'error') {
+          clearInterval(watch);
+          await fetch(`${cfg.server}/api/remote-queue/${item.id}/ack`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ status: task.status === 'done' ? 'done' : 'error' }),
+          }).catch(() => {});
+          activeQueueIds.delete(item.id);
+        }
+      }, 1500);
+      watch.unref?.();
+    }
+  } catch {
+    // offline or unreachable
+  }
+}
+
 server.listen(LAUNCHER_PORT, '127.0.0.1', () => {
   const url = `http://127.0.0.1:${LAUNCHER_PORT}`;
-  console.log(`\n🎮 GameFin Duo (Switch 2 PC Launcher) listo en ${url}\n`);
+  console.log(`\n🎮 GameFin Duo (Switch 2 PC Launcher) listo en ${url} (Dispositivo: ${os.hostname()})\n`);
+  ensurePowerAgentServer();
+  const queueTimer = setInterval(pollRemoteInstallQueue, 20000);
+  queueTimer.unref?.();
+  setTimeout(pollRemoteInstallQueue, 3000).unref?.();
   if (!process.env.GAMEFIN_NO_BROWSER) {
     const opener =
       process.platform === 'win32'

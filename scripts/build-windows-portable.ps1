@@ -11,11 +11,10 @@ $NodePath = (Get-Command node).Source
 Copy-Item $NodePath (Join-Path $Stage "runtime\node.exe")
 
 Copy-Item (Join-Path $Root "launcher\gamefin-launcher.mjs") (Join-Path $Stage "launcher\")
-Copy-Item (Join-Path $Root "client\gamefin-client.mjs") (Join-Path $Stage "client\")
-Copy-Item (Join-Path $Root "client\deps-analyzer.mjs") (Join-Path $Stage "client\")
-Copy-Item (Join-Path $Root "client\streaming.mjs") (Join-Path $Stage "client\")
+Copy-Item (Join-Path $Root "client\*.mjs") (Join-Path $Stage "client\")
 Copy-Item (Join-Path $Root "client\package.json") (Join-Path $Stage "client\")
 Copy-Item -Recurse (Join-Path $Root "client\node_modules") (Join-Path $Stage "client\node_modules")
+Copy-Item (Join-Path $Root "appimage\gamefin-duo.png") (Join-Path $Stage "gamefin-duo.png")
 
 Copy-Item (Join-Path $Root "windows\GameFin-Duo.vbs") $Stage
 Copy-Item (Join-Path $Root "windows\GameFin-Duo.ps1") $Stage

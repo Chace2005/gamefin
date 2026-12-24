@@ -1,8 +1,10 @@
-import { Gamepad2, Heart, Layers, Save } from 'lucide-react';
-import { GAME_TYPE_LABELS, formatBytes } from '../api.js';
+import { Clock, Gamepad2, Heart, Layers, Save, ShieldCheck } from 'lucide-react';
+import { COLLECTION_LABELS, GAME_TYPE_LABELS, formatBytes, formatPlaytime } from '../api.js';
 
 export default function GameCard({ game, onClick, onToggleFavorite }) {
   const badge = GAME_TYPE_LABELS[game.game_type] || GAME_TYPE_LABELS.portable;
+  const colBadge = game.collection_tag ? COLLECTION_LABELS[game.collection_tag] : null;
+  const playtime = formatPlaytime(game.playtime_seconds);
 
   return (
     <div
@@ -53,9 +55,9 @@ export default function GameCard({ game, onClick, onToggleFavorite }) {
           />
         </button>
 
-        {/* Bottom badges (DLCs & Saves) */}
+        {/* Bottom badges (DLCs, Saves, Playtime, Verified) */}
         <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1">
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             {game.dlc_count > 0 && (
               <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-purple-300 border border-purple-500/30">
                 <Layers className="w-3 h-3" />
@@ -66,6 +68,17 @@ export default function GameCard({ game, onClick, onToggleFavorite }) {
               <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-emerald-300 border border-emerald-500/30">
                 <Save className="w-3 h-3" />
                 {game.save_count}
+              </span>
+            )}
+            {playtime && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-cyan-300 border border-cyan-500/30">
+                <Clock className="w-3 h-3" />
+                {playtime}
+              </span>
+            )}
+            {game.sha256 && (
+              <span title={`SHA-256: ${game.sha256}`} className="inline-flex items-center px-1 py-0.5 rounded bg-black/70 text-emerald-300 border border-emerald-500/30">
+                <ShieldCheck className="w-3 h-3" />
               </span>
             )}
           </div>
@@ -83,9 +96,16 @@ export default function GameCard({ game, onClick, onToggleFavorite }) {
           <h3 className="font-semibold text-sm text-white line-clamp-1 group-hover:text-jf-cyan transition">
             {game.title}
           </h3>
-          <p className="text-xs text-slate-400 mt-0.5 line-clamp-1">
-            {game.platform} {game.release_year ? `• ${game.release_year}` : ''}
-          </p>
+          <div className="flex items-center justify-between gap-1 mt-0.5">
+            <p className="text-xs text-slate-400 line-clamp-1">
+              {game.platform} {game.release_year ? `• ${game.release_year}` : ''}
+            </p>
+            {colBadge && (
+              <span className={`text-[10px] font-medium px-1.5 py-0.2 rounded border shrink-0 ${colBadge.cls}`}>
+                {colBadge.label}
+              </span>
+            )}
+          </div>
         </div>
         <div className="mt-2 pt-2 border-t border-jf-border/60 flex items-center justify-between text-[11px] text-slate-400">
           <span className="truncate max-w-[60%]">{game.library_name}</span>

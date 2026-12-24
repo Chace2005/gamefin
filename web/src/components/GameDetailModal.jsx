@@ -1,5 +1,6 @@
 import {
   Check,
+  Clock,
   Cloud,
   Copy,
   Download,
@@ -14,13 +15,15 @@ import {
   Play,
   Save,
   Search,
+  ShieldCheck,
+  Smartphone,
   Terminal,
   Trash2,
   Upload,
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { GAME_TYPE_LABELS, api, formatBytes, formatDate } from '../api.js';
+import { GAME_TYPE_LABELS, api, formatBytes, formatDate, formatPlaytime } from '../api.js';
 
 const ROLE_LABELS = {
   installer: { label: 'Instalador', cls: 'bg-sky-500/20 text-sky-300' },
@@ -57,6 +60,8 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
   const [searchingRawg, setSearchingRawg] = useState(false);
   const [saveSuggestions, setSaveSuggestions] = useState([]);
   const [detectingSaves, setDetectingSaves] = useState(false);
+  const [verifyingSha, setVerifyingSha] = useState(false);
+  const [queuingInstall, setQueuingInstall] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -102,6 +107,60 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
     await api.updateGame(gameId, { favorite: !data.game.favorite });
     await load();
     onUpdated();
+  }
+
+  async function handleCollectionChange(e) {
+    const val = e.target.value;
+    try {
+      await api.setGameCollection(gameId, val);
+      await load();
+      onUpdated();
+    } catch (err) {
+      setError(err.message);
+    }
+  }
+
+  async function handleVerifySha256() {
+    setVerifyingSha(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.verifyGameIntegrity(gameId);
+      if (res.status === 'corrupted') {
+        setError(`⚠ ¡Integridad comprometida! Esperado: ${res.expected_sha256?.slice(0, 14)}… Actual: ${res.sha256?.slice(0, 14)}…`);
+      } else if (res.status === 'recorded') {
+        setNotice(`🛡 Huella SHA-256 registrada por primera vez: ${res.sha256?.slice(0, 16)}…`);
+      } else {
+        setNotice(`✅ Integridad verificada (SHA-256 idéntico: ${res.sha256?.slice(0, 16)}…)`);
+      }
+      await load();
+      onUpdated();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setVerifyingSha(false);
+    }
+  }
+
+  async function handleRemoteInstall() {
+    const target = window.prompt(
+      '¿En qué dispositivo instalar? Dejá * para la próxima PC o Bazzite abierta con GameFin Duo, o escribí el nombre del equipo:',
+      '*'
+    );
+    if (target === null) return;
+    setQueuingInstall(true);
+    setError('');
+    setNotice('');
+    try {
+      const res = await api.enqueueRemoteInstall(gameId, target.trim() || '*', 'install');
+      setNotice(
+        `📱 Instalación remota en cola (#${res.item?.id}) para "${target.trim() || 'cualquier PC/Bazzite'}". GameFin Duo iniciará la descarga automáticamente.`
+      );
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setQueuingInstall(false);
+    }
   }
 
   async function handleUploadSave(e) {
@@ -252,6 +311,22 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                       <span className="text-xs text-slate-400">
                         • {formatBytes(data.game.size_bytes)}
                       </span>
+                      {formatPlaytime(data.game.playtime_seconds) && (
+                        <span className="inline-flex items-center gap-1 text-xs text-cyan-300 bg-cyan-500/15 px-2 py-0.5 rounded border border-cyan-500/30">
+                          <Clock className="w-3 h-3" />
+                          {formatPlaytime(data.game.playtime_seconds)}
+                          {data.game.last_played_at ? ` (${formatDate(data.game.last_played_at)})` : ''}
+                        </span>
+                      )}
+                      {data.game.sha256 && (
+                        <span
+                          title={`SHA-256: ${data.game.sha256}`}
+                          className="inline-flex items-center gap-1 text-xs text-emerald-300 bg-emerald-500/15 px-2 py-0.5 rounded border border-emerald-500/30"
+                        >
+                          <ShieldCheck className="w-3 h-3" />
+                          SHA-256 OK
+                        </span>
+                      )}
                     </div>
 
                     <h2 className="text-2xl font-bold text-white pr-10">{data.game.title}</h2>
@@ -280,6 +355,26 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                         </a>
 
                         <button
+                          onClick={handleRemoteInstall}
+                          disabled={queuingInstall}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-cyan-600/20 hover:bg-cyan-600/30 border border-cyan-500/30 text-xs font-medium text-cyan-300 transition"
+                          title="Enviar orden de instalación remota a tu PC o Bazzite con GameFin Duo abierto"
+                        >
+                          <Smartphone className="w-3.5 h-3.5" />
+                          {queuingInstall ? 'Encolando...' : 'Instalar en PC / Bazzite'}
+                        </button>
+
+                        <button
+                          onClick={handleVerifySha256}
+                          disabled={verifyingSha}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-xs font-medium text-slate-200 transition"
+                          title="Verificar integridad SHA-256 de este respaldo en el disco externo"
+                        >
+                          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                          {verifyingSha ? 'Verificando...' : 'Verificar SHA-256'}
+                        </button>
+
+                        <button
                           onClick={() => copyCommand(installCmd, 'install')}
                           className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-xs font-medium text-slate-200 transition"
                           title="Copiar comando para el cliente instalador automático"
@@ -306,6 +401,19 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                       )}
                       {copiedCmd === 'play' ? 'Comando copiado' : 'Jugar (Cloud Sync)'}
                     </button>
+
+                    <select
+                      value={data.game.collection_tag || ''}
+                      onChange={handleCollectionChange}
+                      className="px-2.5 py-2 rounded-lg bg-jf-card border border-jf-border text-xs font-medium text-slate-200 focus:outline-none focus:border-jf-cyan"
+                      title="Asignar a colección"
+                    >
+                      <option value="">Colección: Ninguna</option>
+                      <option value="playing">🎮 Jugando</option>
+                      <option value="completed">✅ Terminado</option>
+                      <option value="backlog">📌 Pendiente</option>
+                      <option value="retro">👾 Retro</option>
+                    </select>
 
                     <button
                       onClick={handleToggleFavorite}
