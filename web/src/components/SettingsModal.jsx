@@ -105,9 +105,12 @@ node client/gamefin-client.mjs list --server ${window.location.origin}
 # Descargar e instalar/extraer/montar ISO automáticamente
 node client/gamefin-client.mjs install <ID> --server ${window.location.origin}
 
-# Respaldar / restaurar carpeta de partidas guardadas
-node client/gamefin-client.mjs save-push <ID> "./ruta/saves" --server ${window.location.origin}
-node client/gamefin-client.mjs save-pull <ID> "./ruta/saves" --server ${window.location.origin}`}
+# Jugar estilo Steam Cloud (save-pull -> abre juego -> save-push al cerrar)
+node client/gamefin-client.mjs play <ID> --server ${window.location.origin}
+
+# Respaldar / restaurar saves (usa la ruta guardada en el juego si omitís la ruta)
+node client/gamefin-client.mjs save-push <ID> --server ${window.location.origin}
+node client/gamefin-client.mjs save-pull <ID> --server ${window.location.origin}`}
             </pre>
           </div>
         </div>

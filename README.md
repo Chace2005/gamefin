@@ -42,7 +42,7 @@ Luego en la web de GameFin agregá `/games` como biblioteca.
 
 ---
 
-## Cliente de escritorio (Instalación 1-clic + Cloud Saves)
+## Cliente de escritorio (Instalación 1-clic + Modo `play` estilo Steam Cloud)
 
 Desde cualquier PC de tu red local podés usar `client/gamefin-client.mjs`:
 
@@ -53,9 +53,14 @@ node client/gamefin-client.mjs list --server http://192.168.1.10:8097
 # Descargar (con reanudación) e instalar / extraer / montar ISO automáticamente
 node client/gamefin-client.mjs install 1 --dest "C:\Juegos" --server http://192.168.1.10:8097
 
-# Subir copia de partidas guardadas de una carpeta al servidor
-node client/gamefin-client.mjs save-push 1 "C:\Users\TuUsuario\Documents\My Games\MiJuego" --slot "Principal" --notes "Nivel 45" --server http://192.168.1.10:8097
+# Jugar con sincronización automática estilo Steam Cloud:
+# (1) Baja tu última partida -> (2) Abre el juego -> (3) Sube tu progreso al cerrar
+node client/gamefin-client.mjs play 1 --server http://192.168.1.10:8097
 
-# Restaurar la última partida guardada (crea respaldo local de seguridad antes de sobrescribir)
-node client/gamefin-client.mjs save-pull 1 "C:\Users\TuUsuario\Documents\My Games\MiJuego" --server http://192.168.1.10:8097
+# Respaldo / restauración manual (si cargaste la ruta en la web, no hace falta pasarla)
+node client/gamefin-client.mjs save-push 1 --server http://192.168.1.10:8097
+node client/gamefin-client.mjs save-pull 1 --server http://192.168.1.10:8097
 ```
+
+El cliente expande automáticamente variables multiplataforma en la **Ruta típica de partidas guardadas**:
+`%APPDATA%`, `%LOCALAPPDATA%`, `%USERPROFILE%`, `%DOCUMENTS%`, `%GAME_DIR%` (carpeta del juego portable), `~` y `$HOME`.

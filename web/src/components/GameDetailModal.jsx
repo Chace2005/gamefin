@@ -10,6 +10,7 @@ import {
   Heart,
   Image as ImageIcon,
   Layers,
+  Play,
   Save,
   Search,
   Terminal,
@@ -180,9 +181,10 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
 
   const serverOrigin = window.location.origin;
   const installCmd = `node client/gamefin-client.mjs install ${gameId} --server ${serverOrigin}`;
-  const pushSaveCmd = `node client/gamefin-client.mjs save-push ${gameId} "${
-    data?.game?.save_path_hint || './ruta/de/partidas'
-  }" --server ${serverOrigin}`;
+  const playCmd = `node client/gamefin-client.mjs play ${gameId} --server ${serverOrigin}`;
+  const pushSaveCmd = data?.game?.save_path_hint
+    ? `node client/gamefin-client.mjs save-push ${gameId} --server ${serverOrigin}`
+    : `node client/gamefin-client.mjs save-push ${gameId} "./ruta/de/partidas" --server ${serverOrigin}`;
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 sm:p-6">
@@ -278,7 +280,20 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                       ) : (
                         <Terminal className="w-3.5 h-3.5 text-jf-cyan" />
                       )}
-                      {copiedCmd === 'install' ? 'Comando copiado' : 'Instalar con cliente CLI'}
+                      {copiedCmd === 'install' ? 'Comando copiado' : 'Instalar (CLI)'}
+                    </button>
+
+                    <button
+                      onClick={() => copyCommand(playCmd, 'play')}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/30 text-xs font-medium text-emerald-300 transition"
+                      title="Copiar comando para jugar con Cloud Sync automático (save-pull -> jugar -> save-push)"
+                    >
+                      {copiedCmd === 'play' ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5 text-emerald-400" />
+                      )}
+                      {copiedCmd === 'play' ? 'Comando copiado' : 'Jugar (Cloud Sync)'}
                     </button>
 
                     <button
@@ -700,9 +715,18 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                         type="text"
                         value={form.save_path_hint || ''}
                         onChange={(e) => setForm({ ...form, save_path_hint: e.target.value })}
-                        placeholder="Ej: %USERPROFILE%/Documents/My Games/MiJuego"
+                        placeholder="Ej: %APPDATA%/MiJuego  ó  %GAME_DIR%/saves"
                         className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
                       />
+                      <p className="text-[11px] text-slate-500 mt-1">
+                        Variables soportadas automáticamente:{' '}
+                        <code className="text-slate-300">%APPDATA%</code>,{' '}
+                        <code className="text-slate-300">%LOCALAPPDATA%</code>,{' '}
+                        <code className="text-slate-300">%USERPROFILE%</code>,{' '}
+                        <code className="text-slate-300">%DOCUMENTS%</code>,{' '}
+                        <code className="text-slate-300">%GAME_DIR%</code>,{' '}
+                        <code className="text-slate-300">~</code>
+                      </p>
                     </div>
 
                     <div>

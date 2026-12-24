@@ -22,10 +22,35 @@ function hasFlag(name) {
   return args.includes(`--${name}`);
 }
 
+function getPositionalArg(index) {
+  const val = args[index];
+  if (!val || val.startsWith('--')) return '';
+  return val;
+}
+
 const SERVER = (getFlag('server', process.env.GAMEFIN_SERVER || 'http://localhost:8097')).replace(
   /\/$/,
   ''
 );
+
+const STATE_DIR = path.join(os.homedir(), '.gamefin');
+const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
+
+function loadRegistry() {
+  try {
+    if (fs.existsSync(REGISTRY_PATH)) {
+      return JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
+    }
+  } catch {
+    // ignore corrupt registry
+  }
+  return {};
+}
+
+function saveRegistry(reg) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(REGISTRY_PATH, JSON.stringify(reg, null, 2), 'utf8');
+}
 
 function formatBytes(bytes) {
   if (!bytes || bytes <= 0) return '0 B';
@@ -34,17 +59,109 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 ** i).toFixed(i >= 2 ? 2 : 0)} ${units[i]}`;
 }
 
+/**
+ * Expands cross-platform variables in save paths:
+ * %USERPROFILE%, %APPDATA%, %LOCALAPPDATA%, %DOCUMENTS%, %GAME_DIR%, ~, $HOME, ${VAR}
+ */
+export function expandSavePath(rawPath, gameDir = '') {
+  if (!rawPath) return '';
+  const home = os.homedir();
+  const builtinVars = {
+    USERPROFILE: home,
+    HOME: home,
+    DOCUMENTS: path.join(home, 'Documents'),
+    APPDATA: process.env.APPDATA || path.join(home, '.config'),
+    LOCALAPPDATA: process.env.LOCALAPPDATA || path.join(home, '.local', 'share'),
+    PUBLIC: process.env.PUBLIC || (process.platform === 'win32' ? 'C:\\Users\\Public' : '/tmp'),
+    GAME_DIR: gameDir || '',
+  };
+
+  let expanded = rawPath.trim();
+
+  // Leading ~
+  if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\')) {
+    expanded = path.join(home, expanded.slice(1));
+  }
+
+  // Windows %VAR%
+  expanded = expanded.replace(/%([A-Za-z0-9_]+)%/g, (match, key) => {
+    const upper = key.toUpperCase();
+    if (builtinVars[upper]) return builtinVars[upper];
+    if (process.env[key]) return process.env[key];
+    if (process.env[upper]) return process.env[upper];
+    return match;
+  });
+
+  // Unix ${VAR} or $VAR
+  expanded = expanded.replace(/\$\{([A-Za-z0-9_]+)\}|\$([A-Za-z0-9_]+)/g, (match, k1, k2) => {
+    const key = k1 || k2;
+    const upper = key.toUpperCase();
+    if (builtinVars[upper]) return builtinVars[upper];
+    if (process.env[key]) return process.env[key];
+    return match;
+  });
+
+  // Normalize separators for current OS
+  if (process.platform !== 'win32') {
+    expanded = expanded.replace(/\\/g, '/');
+  }
+  return path.resolve(expanded);
+}
+
+const IGNORED_EXE_REGEX =
+  /\b(unins|uninstall|setup|install|vcredist|dxsetup|redist|crash|unitycrashhandler|ue4prereq|dotNetFx|directx)\b/i;
+
+function findLikelyExecutable(rootDir) {
+  if (!rootDir || !fs.existsSync(rootDir)) return '';
+  const candidates = [];
+  const stack = [{ dir: rootDir, depth: 0 }];
+
+  while (stack.length > 0) {
+    const { dir, depth } = stack.pop();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory() && depth < 3) {
+        stack.push({ dir: full, depth: depth + 1 });
+      } else if (entry.isFile()) {
+        const ext = path.extname(entry.name).toLowerCase();
+        const isWinExe = ext === '.exe' || ext === '.bat';
+        const isUnixExe =
+          process.platform !== 'win32' &&
+          (ext === '.sh' || ext === '.appimage' || ext === '.x86_64');
+        if ((isWinExe || isUnixExe) && !IGNORED_EXE_REGEX.test(entry.name)) {
+          const stat = fs.statSync(full);
+          candidates.push({ full, depth, size: stat.size });
+        }
+      }
+    }
+  }
+
+  // Prefer shallower executables, then larger binary size
+  candidates.sort((a, b) => a.depth - b.depth || b.size - a.size);
+  return candidates[0]?.full || '';
+}
+
 function printHelp() {
   console.log(`
-GameFin Client — Instalador local y sincronizador de partidas guardadas
+GameFin Client — Instalador local, lanzador Steam Cloud y sincronizador de partidas
 
 Uso:
   node gamefin-client.mjs list [--server http://IP:8097]
   node gamefin-client.mjs install <gameId> [--dest ./Juegos] [--no-launch] [--server http://IP:8097]
-  node gamefin-client.mjs save-push <gameId> <ruta_carpeta_o_archivo> [--slot Principal] [--device MiPC] [--notes "..."]
-  node gamefin-client.mjs save-pull <gameId> <carpeta_destino> [--save-id <id>]
+  node gamefin-client.mjs play <gameId> [--exe <ruta_ejecutable>] [--save-dir <ruta>] [--slot Principal] [--no-pull] [--no-push]
+  node gamefin-client.mjs save-push <gameId> [ruta_opcional] [--slot Principal] [--device MiPC] [--notes "..."]
+  node gamefin-client.mjs save-pull <gameId> [ruta_opcional] [--save-id <id>]
 
-También podés definir la variable de entorno GAMEFIN_SERVER=http://192.168.1.10:8097
+Notas:
+  - Si omitís [ruta_opcional] en save-push / save-pull / play, usa automáticamente la "Ruta típica de saves" configurada en GameFin.
+  - Soporta variables: %APPDATA%, %LOCALAPPDATA%, %USERPROFILE%, %DOCUMENTS%, %GAME_DIR%, ~ y $HOME.
+  - Podés definir GAMEFIN_SERVER=http://192.168.1.10:8097 para no repetir --server.
 `);
 }
 
@@ -107,13 +224,16 @@ async function downloadWithResume(url, destPath) {
 
 function extractZip(zipPath, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
-  // Windows 10/11 and Linux both ship with tar or unzip
   if (process.platform === 'win32') {
     const res = spawnSync('tar', ['-xf', zipPath, '-C', targetDir], { stdio: 'inherit' });
     if (res.status !== 0) {
       spawnSync(
         'powershell',
-        ['-NoProfile', '-Command', `Expand-Archive -Path "${zipPath}" -DestinationPath "${targetDir}" -Force`],
+        [
+          '-NoProfile',
+          '-Command',
+          `Expand-Archive -Path "${zipPath}" -DestinationPath "${targetDir}" -Force`,
+        ],
         { stdio: 'inherit' }
       );
     }
@@ -125,105 +245,39 @@ function extractZip(zipPath, targetDir) {
   }
 }
 
-async function cmdList() {
-  const { games } = await fetchJson('/api/games');
-  if (!games.length) {
-    console.log('No hay juegos en el servidor todavía.');
-    return;
+async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
+  const reg = loadRegistry();
+  const entry = reg[String(gameId)] || {};
+  const gameDir = entry.dir || '';
+
+  if (explicitPath) {
+    return expandSavePath(explicitPath, gameDir);
   }
-  console.log(`\nJuegos en ${SERVER} (${games.length}):\n`);
-  for (const g of games) {
-    console.log(
-      `  [${String(g.id).padStart(3)}] ${g.title} (${g.game_type.toUpperCase()} | ${g.platform} | ${formatBytes(g.size_bytes)} | Saves: ${g.save_count || 0})`
-    );
-  }
-  console.log('');
+
+  const game = gameObj || (await fetchJson(`/api/games/${gameId}`)).game;
+  const hint = game?.save_path_hint || entry.savePath || '';
+  if (!hint) return '';
+  return expandSavePath(hint, gameDir);
 }
 
-async function cmdInstall() {
-  const gameId = args[1];
-  if (!gameId) {
-    console.error('Falta el <gameId>. Ejecutá "list" para ver los IDs.');
-    process.exit(1);
+async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes }) {
+  if (!fs.existsSync(resolvedSource)) {
+    throw new Error(`La ruta de partidas no existe: ${resolvedSource}`);
   }
 
-  const destBase = path.resolve(getFlag('dest', path.join(os.homedir(), 'GameFinGames')));
-  const noLaunch = hasFlag('no-launch');
-  fs.mkdirSync(destBase, { recursive: true });
-
-  const { game, files } = await fetchJson(`/api/games/${gameId}`);
-  console.log(`\n🎮 Preparando: ${game.title} [${game.game_type.toUpperCase()} • ${formatBytes(game.size_bytes)}]`);
-
-  const safeFolder = game.title.replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${game.id}`;
-  const gameDestDir = path.join(destBase, safeFolder);
-  fs.mkdirSync(gameDestDir, { recursive: true });
-
-  const isDir = game.entry_type === 'dir';
-  const downloadFileName = isDir ? `${safeFolder}.zip` : path.basename(game.abs_path);
-  const downloadPath = path.join(gameDestDir, downloadFileName);
-
-  await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
-
-  const ext = path.extname(downloadPath).toLowerCase();
-  if (ext === '.zip') {
-    console.log(`📦 Extrayendo ${downloadFileName} en ${gameDestDir}...`);
-    extractZip(downloadPath, gameDestDir);
-    console.log('✓ Extracción completada.');
-  } else if (ext === '.iso') {
-    if (process.platform === 'win32' && !noLaunch) {
-      console.log('💿 Montando imagen ISO en Windows...');
-      spawnSync('powershell', ['-NoProfile', '-Command', `Mount-DiskImage -ImagePath "${downloadPath}"`], {
-        stdio: 'inherit',
-      });
-    } else {
-      console.log(`💿 Imagen ISO descargada en: ${downloadPath}`);
-    }
-  } else if ((ext === '.exe' || ext === '.msi') && process.platform === 'win32' && !noLaunch) {
-    console.log(`🚀 Lanzando instalador: ${downloadPath}`);
-    spawnSync(downloadPath, [], { stdio: 'inherit', shell: true });
-  }
-
-  const dlcFiles = (files || []).filter((f) => f.role === 'dlc' || f.role === 'patch');
-  if (dlcFiles.length > 0) {
-    console.log(`ℹ Este juego incluye ${dlcFiles.length} archivo(s) de DLC/Parche dentro de la carpeta.`);
-  }
-  if (game.notes) {
-    console.log(`📝 Notas del juego: ${game.notes}`);
-  }
-  console.log(`\n✓ Listo en: ${gameDestDir}\n`);
-}
-
-async function cmdSavePush() {
-  const gameId = args[1];
-  const sourcePath = args[2];
-  if (!gameId || !sourcePath) {
-    console.error('Uso: save-push <gameId> <ruta_carpeta_o_archivo>');
-    process.exit(1);
-  }
-
-  const resolved = path.resolve(sourcePath);
-  if (!fs.existsSync(resolved)) {
-    console.error(`La ruta no existe: ${resolved}`);
-    process.exit(1);
-  }
-
-  const slotName = getFlag('slot', 'Principal');
-  const deviceName = getFlag('device', os.hostname());
-  const notes = getFlag('notes', '');
-
-  let uploadPath = resolved;
+  let uploadPath = resolvedSource;
   let cleanupTemp = false;
 
-  if (fs.statSync(resolved).isDirectory()) {
+  if (fs.statSync(resolvedSource).isDirectory()) {
     const tmpZip = path.join(os.tmpdir(), `gamefin_save_${gameId}_${Date.now()}.zip`);
-    console.log(`📦 Comprimiendo carpeta de partidas: ${resolved}...`);
+    console.log(`📦 Comprimiendo carpeta de partidas: ${resolvedSource}...`);
     await new Promise((resolve, reject) => {
       const output = fs.createWriteStream(tmpZip);
       const archive = archiver('zip', { zlib: { level: 6 } });
       output.on('close', resolve);
       archive.on('error', reject);
       archive.pipe(output);
-      archive.directory(resolved, false);
+      archive.directory(resolvedSource, false);
       archive.finalize();
     });
     uploadPath = tmpZip;
@@ -249,33 +303,29 @@ async function cmdSavePush() {
   if (!res.ok) {
     throw new Error(data.error || `Error HTTP ${res.status}`);
   }
-  console.log(`✓ Partida guardada #${data.save.id} respaldada correctamente (SHA-256: ${data.save.sha256.slice(0, 12)}...).`);
+  console.log(
+    `✓ Partida guardada #${data.save.id} respaldada correctamente (SHA-256: ${data.save.sha256.slice(0, 12)}...).`
+  );
+  return data.save;
 }
 
-async function cmdSavePull() {
-  const gameId = args[1];
-  const targetDir = args[2];
-  if (!gameId || !targetDir) {
-    console.error('Uso: save-pull <gameId> <carpeta_destino> [--save-id <id>]');
-    process.exit(1);
-  }
-
+async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpty = false } = {}) {
   const { game, saves } = await fetchJson(`/api/games/${gameId}/saves`);
   if (!saves.length) {
-    console.error(`No hay partidas guardadas para "${game.title}".`);
-    process.exit(1);
+    if (silentIfEmpty) {
+      console.log(`ℹ No hay partidas previas en el servidor para "${game.title}". Se iniciará con tu progreso local.`);
+      return null;
+    }
+    throw new Error(`No hay partidas guardadas para "${game.title}".`);
   }
 
-  const requestedId = getFlag('save-id', '');
   const chosen = requestedId
     ? saves.find((s) => String(s.id) === String(requestedId))
     : saves[0];
   if (!chosen) {
-    console.error(`No se encontró la partida guardada con ID ${requestedId}.`);
-    process.exit(1);
+    throw new Error(`No se encontró la partida guardada con ID ${requestedId}.`);
   }
 
-  const resolvedTarget = path.resolve(targetDir);
   if (fs.existsSync(resolvedTarget) && fs.readdirSync(resolvedTarget).length > 0) {
     const backupDir = `${resolvedTarget}.gamefin-bak-${Date.now()}`;
     fs.cpSync(resolvedTarget, backupDir, { recursive: true });
@@ -298,25 +348,253 @@ async function cmdSavePull() {
   }
 
   console.log(`✓ Partida restaurada en: ${resolvedTarget}`);
+  return chosen;
 }
 
-try {
-  if (!command || command === 'help' || command === '--help') {
-    printHelp();
-  } else if (command === 'list') {
-    await cmdList();
-  } else if (command === 'install') {
-    await cmdInstall();
-  } else if (command === 'save-push') {
-    await cmdSavePush();
-  } else if (command === 'save-pull') {
-    await cmdSavePull();
-  } else {
-    console.error(`Comando desconocido: ${command}`);
-    printHelp();
+async function cmdList() {
+  const { games } = await fetchJson('/api/games');
+  if (!games.length) {
+    console.log('No hay juegos en el servidor todavía.');
+    return;
+  }
+  console.log(`\nJuegos en ${SERVER} (${games.length}):\n`);
+  for (const g of games) {
+    console.log(
+      `  [${String(g.id).padStart(3)}] ${g.title} (${g.game_type.toUpperCase()} | ${g.platform} | ${formatBytes(g.size_bytes)} | Saves: ${g.save_count || 0})`
+    );
+  }
+  console.log('');
+}
+
+async function cmdInstall() {
+  const gameId = getPositionalArg(1);
+  if (!gameId) {
+    console.error('Falta el <gameId>. Ejecutá "list" para ver los IDs.');
     process.exit(1);
   }
-} catch (err) {
-  console.error(`✖ Error: ${err.message}`);
-  process.exit(1);
+
+  const destBase = path.resolve(getFlag('dest', path.join(os.homedir(), 'GameFinGames')));
+  const noLaunch = hasFlag('no-launch');
+  fs.mkdirSync(destBase, { recursive: true });
+
+  const { game, files } = await fetchJson(`/api/games/${gameId}`);
+  console.log(
+    `\n🎮 Preparando: ${game.title} [${game.game_type.toUpperCase()} • ${formatBytes(game.size_bytes)}]`
+  );
+
+  const safeFolder = game.title.replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${game.id}`;
+  const gameDestDir = path.join(destBase, safeFolder);
+  fs.mkdirSync(gameDestDir, { recursive: true });
+
+  const isDir = game.entry_type === 'dir';
+  const downloadFileName = isDir ? `${safeFolder}.zip` : path.basename(game.abs_path);
+  const downloadPath = path.join(gameDestDir, downloadFileName);
+
+  await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
+
+  const ext = path.extname(downloadPath).toLowerCase();
+  if (ext === '.zip') {
+    console.log(`📦 Extrayendo ${downloadFileName} en ${gameDestDir}...`);
+    extractZip(downloadPath, gameDestDir);
+    console.log('✓ Extracción completada.');
+  } else if (ext === '.iso') {
+    if (process.platform === 'win32' && !noLaunch) {
+      console.log('💿 Montando imagen ISO en Windows...');
+      spawnSync(
+        'powershell',
+        ['-NoProfile', '-Command', `Mount-DiskImage -ImagePath "${downloadPath}"`],
+        { stdio: 'inherit' }
+      );
+    } else {
+      console.log(`💿 Imagen ISO descargada en: ${downloadPath}`);
+    }
+  } else if ((ext === '.exe' || ext === '.msi') && process.platform === 'win32' && !noLaunch) {
+    console.log(`🚀 Lanzando instalador: ${downloadPath}`);
+    spawnSync(downloadPath, [], { stdio: 'inherit', shell: true });
+  }
+
+  // Register installation locally for `play <gameId>`
+  const detectedExe = findLikelyExecutable(gameDestDir);
+  const reg = loadRegistry();
+  reg[String(gameId)] = {
+    title: game.title,
+    dir: gameDestDir,
+    exe: detectedExe,
+    savePath: game.save_path_hint || '',
+    updatedAt: new Date().toISOString(),
+  };
+  saveRegistry(reg);
+
+  const dlcFiles = (files || []).filter((f) => f.role === 'dlc' || f.role === 'patch');
+  if (dlcFiles.length > 0) {
+    console.log(`ℹ Este juego incluye ${dlcFiles.length} archivo(s) de DLC/Parche dentro de la carpeta.`);
+  }
+  if (game.notes) {
+    console.log(`📝 Notas del juego: ${game.notes}`);
+  }
+  console.log(`\n✓ Listo en: ${gameDestDir}`);
+  if (detectedExe) {
+    console.log(`▶ Ejecutable detectado: ${detectedExe}`);
+    console.log(`  Ahora podés jugar con sincronización automática usando:`);
+    console.log(`  node client/gamefin-client.mjs play ${gameId} --server ${SERVER}\n`);
+  } else {
+    console.log('');
+  }
+}
+
+async function cmdPlay() {
+  const gameId = getPositionalArg(1);
+  if (!gameId) {
+    console.error('Uso: play <gameId> [--exe <ruta_ejecutable>] [--save-dir <ruta>]');
+    process.exit(1);
+  }
+
+  const { game } = await fetchJson(`/api/games/${gameId}`);
+  const reg = loadRegistry();
+  const entry = reg[String(gameId)] || {};
+
+  const explicitExe = getFlag('exe', '');
+  const exePath = explicitExe
+    ? expandSavePath(explicitExe, entry.dir || '')
+    : entry.exe || findLikelyExecutable(entry.dir || '');
+
+  if (!exePath || !fs.existsSync(exePath)) {
+    console.error(
+      `✖ No se encontró el ejecutable local para "${game.title}".\n` +
+        `  Instalalo primero con "install ${gameId}" o pasá la ruta una vez con:\n` +
+        `  node client/gamefin-client.mjs play ${gameId} --exe "C:\\ruta\\al\\juego.exe" --server ${SERVER}`
+    );
+    process.exit(1);
+  }
+
+  // Persist exe & dir in local registry so future `play <id>` needs no flags
+  const gameDir = entry.dir || path.dirname(exePath);
+  const explicitSaveDir = getFlag('save-dir', '');
+  reg[String(gameId)] = {
+    title: game.title,
+    dir: gameDir,
+    exe: exePath,
+    savePath: explicitSaveDir || game.save_path_hint || entry.savePath || '',
+    updatedAt: new Date().toISOString(),
+  };
+  saveRegistry(reg);
+
+  const saveDir = await resolveSavePathForGame(gameId, explicitSaveDir, game);
+  const slotName = getFlag('slot', 'Principal');
+  const deviceName = getFlag('device', os.hostname());
+  const noPull = hasFlag('no-pull');
+  const noPush = hasFlag('no-push');
+
+  console.log(`\n🎮 GameFin Cloud Play — ${game.title}`);
+  console.log(`   Ejecutable: ${exePath}`);
+  if (saveDir) {
+    console.log(`   Carpeta de saves: ${saveDir}`);
+  } else {
+    console.log(
+      '   ⚠ Sin ruta de saves configurada (editala en la web o pasá --save-dir). Se jugará sin Cloud Sync.'
+    );
+  }
+
+  // 1. Pre-launch Cloud Save Pull
+  if (saveDir && !noPull) {
+    console.log('\n[1/3] Sincronizando última partida desde el servidor...');
+    await pullSave(gameId, saveDir, { silentIfEmpty: true });
+  }
+
+  // 2. Launch game and wait until exit
+  console.log('\n[2/3] Iniciando juego... (cuando cierres el juego se subirá tu progreso)\n');
+  const startTime = Date.now();
+  const res = spawnSync(exePath, [], {
+    cwd: path.dirname(exePath),
+    stdio: 'inherit',
+    shell: process.platform === 'win32' && path.extname(exePath).toLowerCase() === '.bat',
+  });
+  if (res.error) {
+    throw new Error(`No se pudo ejecutar ${exePath}: ${res.error.message}`);
+  }
+  const minutes = Math.max(1, Math.round((Date.now() - startTime) / 60000));
+  console.log(`\n✓ Sesión finalizada (código ${res.status ?? 0}).`);
+
+  // 3. Post-exit Cloud Save Push
+  if (saveDir && !noPush) {
+    console.log('\n[3/3] Subiendo progreso actualizado al servidor...');
+    if (!fs.existsSync(saveDir)) {
+      console.log(`⚠ La carpeta de saves todavía no existe (${saveDir}), no hay nada que subir.`);
+    } else {
+      await pushSave(gameId, saveDir, {
+        slotName,
+        deviceName,
+        notes: getFlag('notes', `Auto-sync al cerrar sesión (~${minutes} min)`),
+      });
+    }
+  }
+  console.log('\n☁ ¡Sincronización terminada!\n');
+}
+
+async function cmdSavePush() {
+  const gameId = getPositionalArg(1);
+  const sourceArg = getPositionalArg(2);
+  if (!gameId) {
+    console.error('Uso: save-push <gameId> [ruta_carpeta_o_archivo]');
+    process.exit(1);
+  }
+
+  const resolved = await resolveSavePathForGame(gameId, sourceArg);
+  if (!resolved) {
+    console.error(
+      'No pasaste una ruta y el juego no tiene "Ruta típica de saves" configurada en el servidor.'
+    );
+    process.exit(1);
+  }
+
+  await pushSave(gameId, resolved, {
+    slotName: getFlag('slot', 'Principal'),
+    deviceName: getFlag('device', os.hostname()),
+    notes: getFlag('notes', ''),
+  });
+}
+
+async function cmdSavePull() {
+  const gameId = getPositionalArg(1);
+  const targetArg = getPositionalArg(2);
+  if (!gameId) {
+    console.error('Uso: save-pull <gameId> [carpeta_destino] [--save-id <id>]');
+    process.exit(1);
+  }
+
+  const resolvedTarget = await resolveSavePathForGame(gameId, targetArg);
+  if (!resolvedTarget) {
+    console.error(
+      'No pasaste una carpeta destino y el juego no tiene "Ruta típica de saves" configurada en el servidor.'
+    );
+    process.exit(1);
+  }
+
+  await pullSave(gameId, resolvedTarget, { requestedId: getFlag('save-id', '') });
+}
+
+// Run CLI only when executed directly
+if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('gamefin-client.mjs')) {
+  try {
+    if (!command || command === 'help' || command === '--help') {
+      printHelp();
+    } else if (command === 'list') {
+      await cmdList();
+    } else if (command === 'install') {
+      await cmdInstall();
+    } else if (command === 'play') {
+      await cmdPlay();
+    } else if (command === 'save-push') {
+      await cmdSavePush();
+    } else if (command === 'save-pull') {
+      await cmdSavePull();
+    } else {
+      console.error(`Comando desconocido: ${command}`);
+      printHelp();
+      process.exit(1);
+    }
+  } catch (err) {
+    console.error(`✖ Error: ${err.message}`);
+    process.exit(1);
+  }
 }
