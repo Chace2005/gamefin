@@ -77,6 +77,9 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
         notes: res.game.notes || '',
       });
       setRawgQuery(res.game.title || '');
+      if (res.game.game_type === 'external') {
+        setTab('saves');
+      }
     } catch (err) {
       setError(err.message);
     } finally {
@@ -266,26 +269,30 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                   </div>
 
                   <div className="flex flex-wrap items-center gap-2 mt-4">
-                    <a
-                      href={api.gameDownloadUrl(data.game.id)}
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-lg shadow-jf-cyan/20"
-                    >
-                      <Download className="w-4 h-4" />
-                      {data.game.entry_type === 'dir' ? 'Descargar todo (.ZIP)' : 'Descargar archivo'}
-                    </a>
+                    {data.game.game_type !== 'external' && (
+                      <>
+                        <a
+                          href={api.gameDownloadUrl(data.game.id)}
+                          className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-lg shadow-jf-cyan/20"
+                        >
+                          <Download className="w-4 h-4" />
+                          {data.game.entry_type === 'dir' ? 'Descargar todo (.ZIP)' : 'Descargar archivo'}
+                        </a>
 
-                    <button
-                      onClick={() => copyCommand(installCmd, 'install')}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-xs font-medium text-slate-200 transition"
-                      title="Copiar comando para el cliente instalador automático"
-                    >
-                      {copiedCmd === 'install' ? (
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      ) : (
-                        <Terminal className="w-3.5 h-3.5 text-jf-cyan" />
-                      )}
-                      {copiedCmd === 'install' ? 'Comando copiado' : 'Instalar (CLI)'}
-                    </button>
+                        <button
+                          onClick={() => copyCommand(installCmd, 'install')}
+                          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-xs font-medium text-slate-200 transition"
+                          title="Copiar comando para el cliente instalador automático"
+                        >
+                          {copiedCmd === 'install' ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Terminal className="w-3.5 h-3.5 text-jf-cyan" />
+                          )}
+                          {copiedCmd === 'install' ? 'Comando copiado' : 'Instalar (CLI)'}
+                        </button>
+                      </>
+                    )}
 
                     <button
                       onClick={() => copyCommand(playCmd, 'play')}
@@ -311,6 +318,21 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                       />
                       {data.game.favorite ? 'Favorito' : 'Me gusta'}
                     </button>
+
+                    {data.game.game_type === 'external' && (
+                      <button
+                        onClick={async () => {
+                          if (!window.confirm(`¿Quitar "${data.game.title}" del catálogo?`)) return;
+                          await api.deleteGame(data.game.id);
+                          onUpdated();
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-red-600/20 hover:bg-red-600/30 text-xs font-medium text-red-300 transition"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Quitar
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

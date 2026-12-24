@@ -324,6 +324,29 @@ async function downloadWithResume(url, destPath) {
 
 function extractZip(zipPath, targetDir) {
   fs.mkdirSync(targetDir, { recursive: true });
+  const ext = path.extname(zipPath).toLowerCase();
+
+  if (ext === '.7z' || ext === '.rar') {
+    const has7z = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['7z'], { stdio: 'ignore' }).status === 0;
+    if (has7z) {
+      spawnSync('7z', ['x', '-y', `-o${targetDir}`, zipPath], { stdio: 'inherit' });
+      return;
+    }
+    if (ext === '.rar') {
+      const hasUnrar = spawnSync(process.platform === 'win32' ? 'where' : 'which', ['unrar'], { stdio: 'ignore' }).status === 0;
+      if (hasUnrar) {
+        spawnSync('unrar', ['x', '-o+', zipPath, targetDir], { stdio: 'inherit' });
+        return;
+      }
+    }
+    // Windows 11 tar (libarchive) natively supports .7z and .rar!
+    const tarRes = spawnSync('tar', ['-xf', zipPath, '-C', targetDir], { stdio: 'inherit' });
+    if (tarRes.status !== 0) {
+      console.log(`⚠ Instalá 7-Zip (7z) para extraer archivos ${ext} automáticamente.`);
+    }
+    return;
+  }
+
   if (process.platform === 'win32') {
     const res = spawnSync('tar', ['-xf', zipPath, '-C', targetDir], { stdio: 'inherit' });
     if (res.status !== 0) {
@@ -503,7 +526,7 @@ async function cmdInstall() {
   await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
 
   const ext = path.extname(downloadPath).toLowerCase();
-  if (ext === '.zip') {
+  if (ext === '.zip' || ext === '.7z' || ext === '.rar') {
     console.log(`📦 Extrayendo ${downloadFileName} en ${gameDestDir}...`);
     extractZip(downloadPath, gameDestDir);
     console.log('✓ Extracción completada.');

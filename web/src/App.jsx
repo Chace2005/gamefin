@@ -1,6 +1,7 @@
-import { FolderPlus, Gamepad2, Search, Upload } from 'lucide-react';
+import { FolderPlus, Gamepad2, PlusCircle, Search, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, getStoredUser, setStoredUser } from './api.js';
+import AddExternalGameModal from './components/AddExternalGameModal.jsx';
 import GameCard from './components/GameCard.jsx';
 import GameDetailModal from './components/GameDetailModal.jsx';
 import LibraryModal from './components/LibraryModal.jsx';
@@ -30,6 +31,7 @@ export default function App() {
   // Modals
   const [selectedGameId, setSelectedGameId] = useState(null);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showExternalModal, setShowExternalModal] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -148,6 +150,7 @@ export default function App() {
                 <option value="iso">Imágenes ISO</option>
                 <option value="rom">ROMs</option>
                 <option value="archive">Comprimidos</option>
+                <option value="external">Externos (Solo Saves)</option>
               </select>
 
               <select
@@ -168,7 +171,15 @@ export default function App() {
           )}
 
           <div className="ml-auto flex items-center gap-2">
-            {libraries.length > 0 && (
+            <button
+              onClick={() => setShowExternalModal(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-jf-card hover:bg-jf-border border border-jf-border text-sm font-medium text-cyan-300 transition"
+              title="Agregar un juego que NO está en el disco del servidor para guardar sus partidas"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span className="hidden md:inline">Juego Externo</span>
+            </button>
+            {libraries.some((l) => l.kind !== 'external') && (
               <button
                 onClick={() => setShowUploadModal(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-jf-card hover:bg-jf-border border border-jf-border text-sm font-medium text-slate-100 transition"
@@ -284,6 +295,17 @@ export default function App() {
           onChanged={() => {
             loadMeta();
             loadGames();
+          }}
+        />
+      )}
+
+      {showExternalModal && (
+        <AddExternalGameModal
+          onClose={() => setShowExternalModal(false)}
+          onCreated={(game) => {
+            loadMeta();
+            loadGames();
+            if (game?.id) setSelectedGameId(game.id);
           }}
         />
       )}

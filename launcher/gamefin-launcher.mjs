@@ -1042,7 +1042,11 @@ const HTML_UI = `<!doctype html>
       document.getElementById('focusedSub').textContent =
         active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0);
       document.getElementById('focusedIcon').className = 'cartridge-icon' + (activeInstalled ? '' : ' cloud');
-      document.getElementById('primaryActionText').textContent = activeInstalled ? 'Jugar (Cloud Sync)' : 'Instalar por LAN';
+      document.getElementById('primaryActionText').textContent = activeInstalled
+        ? 'Jugar (Cloud Sync)'
+        : active.game_type === 'external'
+        ? 'Vincular .exe local'
+        : 'Instalar por LAN';
       document.getElementById('uninstallHint').style.display = activeInstalled ? 'inline-flex' : 'none';
       document.getElementById('depsHint').style.display = activeInstalled ? 'inline-flex' : 'none';
 
@@ -1093,11 +1097,24 @@ const HTML_UI = `<!doctype html>
       else selectIndex(idx);
     }
 
-    function activateFocused() {
+    async function activateFocused() {
       const g = state.games[state.selectedIndex];
       if (!g) return;
       playTone(760, 0.07, 0.06);
       const isInst = Boolean(state.installed[String(g.id)]);
+      if (!isInst && g.game_type === 'external') {
+        const exePath = prompt(
+          'Pegá la ruta del ejecutable local de "' + g.title + '" en esta PC/Bazzite (ej: C:\\\\Juegos\\\\Juego.exe):'
+        );
+        if (!exePath || !exePath.trim()) return;
+        await api('/launcher/api/link-local', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ gameId: g.id, title: g.title, exe: exePath.trim(), savePath: g.save_path_hint || '' }),
+        });
+        await loadGames();
+        return;
+      }
       runAction(isInst ? 'play' : 'install', g.id);
     }
 
@@ -1336,11 +1353,27 @@ const server = http.createServer(async (req, res) => {
       const id = url.pathname.split('/').pop();
       return json({ task: tasks.get(id) || null });
     }
+    if (url.pathname === '/launcher/api/link-local' && req.method === 'POST') {
+      const body = await readBody(req);
+      const exe = String(body.exe || '').trim();
+      if (!body.gameId || !exe) return json({ error: 'Falta gameId o ruta del ejecutable.' }, 400);
+      const reg = readJson(REGISTRY_PATH, {});
+      reg[String(body.gameId)] = {
+        title: body.title || `Juego #${body.gameId}`,
+        dir: path.dirname(exe),
+        exe,
+        savePath: body.savePath || '',
+        external: true,
+        updatedAt: new Date().toISOString(),
+      };
+      writeJson(REGISTRY_PATH, reg);
+      return json({ ok: true, entry: reg[String(body.gameId)] });
+    }
     if (url.pathname.startsWith('/launcher/api/uninstall/') && req.method === 'DELETE') {
       const id = url.pathname.split('/').pop();
       const reg = readJson(REGISTRY_PATH, {});
       const entry = reg[id];
-      if (entry?.dir && fs.existsSync(entry.dir)) {
+      if (entry?.dir && !entry.external && fs.existsSync(entry.dir)) {
         fs.rmSync(entry.dir, { recursive: true, force: true });
       }
       delete reg[id];

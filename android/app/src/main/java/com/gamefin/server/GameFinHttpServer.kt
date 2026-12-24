@@ -288,6 +288,26 @@ class GameFinHttpServer(
                     call.respondJson(JSONObject().put("suggestions", SavePathsDb.detectForGame(game)))
                 }
 
+                // External / Non-Server Games (Catalog + Cloud Saves only)
+                post("/api/games/external") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    if (body.optString("title", "").trim().isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "El título del juego es obligatorio."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val created = db.createExternalGame(body)
+                    call.respondJson(JSONObject().put("game", created), HttpStatusCode.Created)
+                }
+
+                delete("/api/games/{id}") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    if (db.deleteGame(id) == 0) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                    } else {
+                        call.respondJson(JSONObject().put("ok", true))
+                    }
+                }
+
                 // Chunked Upload directly onto external USB library disk
                 post("/api/uploads/init") {
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
@@ -627,11 +647,13 @@ class GameFinHttpServer(
                 // Cloud Saves (Local + Google Drive Mirror)
                 get("/api/saves") {
                     val limit = (call.request.queryParameters["limit"]?.toIntOrNull() ?: 50).coerceAtMost(200)
-                    call.respondJson(JSONObject().put("saves", db.listAllSaves(limit)))
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    call.respondJson(JSONObject().put("saves", db.listAllSaves(limit, uid)))
                 }
 
                 get("/api/games/{id}/saves") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val game = db.getGameRow(id)
                     if (game == null) {
                         call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
@@ -640,13 +662,14 @@ class GameFinHttpServer(
                     call.respondJson(
                         JSONObject().apply {
                             put("game", game)
-                            put("saves", db.listGameSaves(id))
+                            put("saves", db.listGameSaves(id, uid))
                         }
                     )
                 }
 
                 post("/api/games/{id}/saves") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val game = db.getGameRow(id)
                     if (game == null) {
                         call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
@@ -713,7 +736,7 @@ class GameFinHttpServer(
                     }
 
                     val save = db.insertSave(
-                        id, slotName, deviceName, origName, storedPath, sizeBytes, sha256, notes, driveFileId, driveUrl
+                        id, slotName, deviceName, origName, storedPath, sizeBytes, sha256, notes, driveFileId, driveUrl, uid
                     )
                     call.respondJson(
                         JSONObject().apply {

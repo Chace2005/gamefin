@@ -105,6 +105,9 @@ export function scanLibrary(libraryId) {
   if (!library) {
     throw new Error(`Library ${libraryId} not found`);
   }
+  if (library.kind === 'external' || library.path === '__external__') {
+    return { libraryId: library.id, libraryName: library.name, added: 0, updated: 0, missing: 0, total: 0 };
+  }
 
   if (!fs.existsSync(library.path)) {
     throw new Error(`La ruta de la biblioteca no existe en disco: ${library.path}`);

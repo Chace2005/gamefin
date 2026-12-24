@@ -153,6 +153,16 @@ object LibraryScanner {
 
     fun scanLibrary(db: GameFinDb, libraryId: Long): JSONObject {
         val lib = db.getLibrary(libraryId) ?: throw IllegalArgumentException("Biblioteca $libraryId no encontrada.")
+        if (lib.optString("kind") == "external" || lib.optString("path") == "__external__") {
+            return JSONObject().apply {
+                put("libraryId", libraryId)
+                put("libraryName", lib.optString("name", "Juegos Externos"))
+                put("added", 0)
+                put("updated", 0)
+                put("missing", 0)
+                put("total", 0)
+            }
+        }
         val libDir = File(lib.getString("path"))
         if (!libDir.exists() || !libDir.isDirectory) {
             throw IllegalStateException("La ruta de la biblioteca no existe o no es accesible: ${libDir.absolutePath}")

@@ -82,6 +82,13 @@ export const api = {
     return request(`/api/games${query}`);
   },
   getGame: (id) => request(`/api/games/${id}`),
+  createExternalGame: (body) =>
+    request('/api/games/external', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  deleteGame: (id) => request(`/api/games/${id}`, { method: 'DELETE' }),
   detectSavePath: (id) => request(`/api/games/${id}/detect-save-path`),
   updateGame: (id, body) =>
     request(`/api/games/${id}`, {
@@ -188,4 +195,5 @@ export const GAME_TYPE_LABELS = {
   iso: { label: 'ISO', color: 'bg-purple-500/20 text-purple-300 border-purple-500/30' },
   rom: { label: 'ROM', color: 'bg-amber-500/20 text-amber-300 border-amber-500/30' },
   archive: { label: 'Comprimido', color: 'bg-indigo-500/20 text-indigo-300 border-indigo-500/30' },
+  external: { label: 'Externo / Saves', color: 'bg-cyan-500/20 text-cyan-300 border-cyan-500/30' },
 };

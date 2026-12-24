@@ -393,29 +393,91 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun listAllSaves(limit: Int): JSONArray {
+    fun createExternalGame(body: JSONObject): JSONObject {
+        val title = body.optString("title", "").trim()
+        val platform = body.optString("platform", "PC").trim().ifBlank { "PC" }
+        var extLibId: Long? = null
+        readableDatabase.rawQuery("SELECT id FROM libraries WHERE path = '__external__'", null).use { c ->
+            if (c.moveToFirst()) extLibId = c.getLong(0)
+        }
+        if (extLibId == null) {
+            extLibId = insertLibrary("Juegos Externos (Solo Saves)", "__external__", "external", "PC")
+        }
+
+        var saveHint = body.optString("save_path_hint", "").trim()
+        if (saveHint.isEmpty()) {
+            val probe = JSONObject().put("title", title).put("platform", platform).put("game_type", "external").put("entry_type", "virtual")
+            val sugg = SavePathsDb.detectForGame(probe)
+            if (sugg.length() > 0 && sugg.getJSONObject(0).optString("source") == "database") {
+                saveHint = sugg.getJSONObject(0).optString("path", "")
+            }
+        }
+
+        val safeTitle = title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(80).ifBlank { "game" }
+        val cv = ContentValues().apply {
+            put("library_id", extLibId!!)
+            put("title", title)
+            put("rel_path", title)
+            put("abs_path", "external://${safeTitle}_${System.currentTimeMillis()}")
+            put("entry_type", "virtual")
+            put("game_type", "external")
+            put("platform", platform)
+            put("size_bytes", 0L)
+            put("cover_url", body.optString("cover_url", ""))
+            put("backdrop_url", body.optString("backdrop_url", ""))
+            put("description", body.optString("description", ""))
+            val yearStr = body.optString("release_year", "").trim()
+            if (yearStr.isNotEmpty() && !body.isNull("release_year")) {
+                yearStr.toIntOrNull()?.let { put("release_year", it) }
+            }
+            put("genres", body.optString("genres", ""))
+            put("save_path_hint", saveHint)
+            put("notes", body.optString("notes", ""))
+            put("is_missing", 0)
+        }
+        val id = writableDatabase.insertOrThrow("games", null, cv)
+        return getGameRow(id)!!
+    }
+
+    fun deleteGame(id: Long): Int =
+        writableDatabase.delete("games", "id = ?", arrayOf(id.toString()))
+
+    fun listAllSaves(limit: Int, userId: Long? = null): JSONArray {
         val arr = JSONArray()
-        readableDatabase.rawQuery(
+        val sql = if (userId != null) {
+            """
+            SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
+            FROM saves s
+            JOIN games g ON g.id = s.game_id
+            WHERE s.user_id = ? OR s.user_id IS NULL
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+            """.trimIndent()
+        } else {
             """
             SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
             FROM saves s
             JOIN games g ON g.id = s.game_id
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ?
-            """.trimIndent(),
-            arrayOf(limit.toString())
-        ).use { c ->
+            """.trimIndent()
+        }
+        val args = if (userId != null) arrayOf(userId.toString(), limit.toString()) else arrayOf(limit.toString())
+        readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) arr.put(cursorToJson(c))
         }
         return arr
     }
 
-    fun listGameSaves(gameId: Long): JSONArray {
+    fun listGameSaves(gameId: Long, userId: Long? = null): JSONArray {
         val arr = JSONArray()
-        readableDatabase.rawQuery(
-            "SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC",
-            arrayOf(gameId.toString())
-        ).use { c ->
+        val sql = if (userId != null) {
+            "SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC"
+        } else {
+            "SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC"
+        }
+        val args = if (userId != null) arrayOf(gameId.toString(), userId.toString()) else arrayOf(gameId.toString())
+        readableDatabase.rawQuery(sql, args).use { c ->
             while (c.moveToNext()) arr.put(cursorToJson(c))
         }
         return arr
@@ -431,10 +493,12 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         sha256: String,
         notes: String,
         driveFileId: String = "",
-        driveUrl: String = ""
+        driveUrl: String = "",
+        userId: Long? = null
     ): JSONObject {
         val cv = ContentValues().apply {
             put("game_id", gameId)
+            if (userId != null) put("user_id", userId)
             put("slot_name", slotName)
             put("device_name", deviceName)
             put("file_name", fileName)

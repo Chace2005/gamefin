@@ -142,6 +142,67 @@ export default async function gamesRoutes(app) {
     return { suggestions: detectSavePathsForGame(game) };
   });
 
+  // Add a game that is NOT stored on the server disk (for catalog + Cloud Saves sync)
+  app.post('/api/games/external', async (req, reply) => {
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    if (!title) {
+      return reply.code(400).send({ error: 'El título del juego es obligatorio.' });
+    }
+    const db = getDb();
+    let extLib = db.prepare("SELECT id FROM libraries WHERE path = '__external__'").get();
+    if (!extLib) {
+      const info = db
+        .prepare("INSERT INTO libraries (name, path, kind, platform_hint) VALUES ('Juegos Externos (Solo Saves)', '__external__', 'external', 'PC')")
+        .run();
+      extLib = { id: Number(info.lastInsertRowid) };
+    }
+
+    const platform = String(body.platform || 'PC').trim() || 'PC';
+    const virtualPath = `external://${sanitizeFileName(title)}_${Date.now()}`;
+    let savePathHint = String(body.save_path_hint || '').trim();
+    if (!savePathHint) {
+      const detected = detectSavePathsForGame({ title, platform, game_type: 'external', entry_type: 'virtual' });
+      if (detected[0]?.source === 'database') savePathHint = detected[0].path;
+    }
+
+    const info = db
+      .prepare(`
+        INSERT INTO games (
+          library_id, title, rel_path, abs_path, entry_type, game_type,
+          platform, size_bytes, cover_url, backdrop_url, description,
+          release_year, genres, save_path_hint, notes, is_missing
+        ) VALUES (?, ?, ?, ?, 'virtual', 'external', ?, 0, ?, ?, ?, ?, ?, ?, ?, 0)
+      `)
+      .run(
+        extLib.id,
+        title,
+        title,
+        virtualPath,
+        platform,
+        String(body.cover_url || ''),
+        String(body.backdrop_url || ''),
+        String(body.description || ''),
+        body.release_year ? Number(body.release_year) : null,
+        String(body.genres || ''),
+        savePathHint,
+        String(body.notes || '')
+      );
+
+    const created = db.prepare('SELECT * FROM games WHERE id = ?').get(Number(info.lastInsertRowid));
+    return reply.code(201).send({ game: enrichGameRow(created) });
+  });
+
+  app.delete('/api/games/:id', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const res = db.prepare('DELETE FROM games WHERE id = ?').run(id);
+    if (res.changes === 0) {
+      return reply.code(404).send({ error: 'Juego no encontrado.' });
+    }
+    return { ok: true };
+  });
+
   app.patch('/api/games/:id', async (req, reply) => {
     const id = Number(req.params.id);
     const userId = getActiveUserId(req);
