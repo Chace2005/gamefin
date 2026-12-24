@@ -13,6 +13,7 @@ Copy-Item $NodePath (Join-Path $Stage "runtime\node.exe")
 Copy-Item (Join-Path $Root "launcher\gamefin-launcher.mjs") (Join-Path $Stage "launcher\")
 Copy-Item (Join-Path $Root "client\gamefin-client.mjs") (Join-Path $Stage "client\")
 Copy-Item (Join-Path $Root "client\deps-analyzer.mjs") (Join-Path $Stage "client\")
+Copy-Item (Join-Path $Root "client\streaming.mjs") (Join-Path $Stage "client\")
 Copy-Item (Join-Path $Root "client\package.json") (Join-Path $Stage "client\")
 Copy-Item -Recurse (Join-Path $Root "client\node_modules") (Join-Path $Stage "client\node_modules")
 

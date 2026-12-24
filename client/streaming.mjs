@@ -1,0 +1,230 @@
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const STATE_DIR = path.join(os.homedir(), '.gamefin');
+export const STREAMING_CONFIG_PATH = path.join(STATE_DIR, 'streaming.json');
+
+export function loadStreamingConfig() {
+  try {
+    if (fs.existsSync(STREAMING_CONFIG_PATH)) {
+      return JSON.parse(fs.readFileSync(STREAMING_CONFIG_PATH, 'utf8'));
+    }
+  } catch {
+    // ignore
+  }
+  return {
+    hostIp: '',
+    resolution: '1080',
+    fps: '60',
+    bitrateKbps: 30000,
+    codec: 'auto', // auto | hevc | av1 | h264
+    fullscreen: true,
+  };
+}
+
+export function saveStreamingConfig(cfg) {
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  const merged = { ...loadStreamingConfig(), ...cfg };
+  fs.writeFileSync(STREAMING_CONFIG_PATH, JSON.stringify(merged, null, 2), 'utf8');
+  return merged;
+}
+
+function cmdExists(cmd) {
+  const checker = process.platform === 'win32' ? 'where' : 'which';
+  return spawnSync(checker, [cmd], { stdio: 'ignore' }).status === 0;
+}
+
+/**
+ * Detects installed Moonlight binary (native or Flatpak on Bazzite/Linux, or Program Files on Windows)
+ */
+export function detectMoonlight() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Moonlight Game Streaming', 'Moonlight.exe'),
+      path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Moonlight Game Streaming', 'Moonlight.exe'),
+      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Moonlight Game Streaming', 'Moonlight.exe'),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return { installed: true, bin: p, prefixArgs: [], mode: 'native' };
+    }
+    if (cmdExists('moonlight')) return { installed: true, bin: 'moonlight', prefixArgs: [], mode: 'path' };
+    return { installed: false, bin: '', prefixArgs: [], mode: 'none' };
+  }
+
+  // Linux / Bazzite
+  if (cmdExists('moonlight-qt')) {
+    return { installed: true, bin: 'moonlight-qt', prefixArgs: [], mode: 'native' };
+  }
+  if (cmdExists('moonlight')) {
+    return { installed: true, bin: 'moonlight', prefixArgs: [], mode: 'native' };
+  }
+  if (cmdExists('flatpak')) {
+    const check = spawnSync('flatpak', ['info', 'com.moonlight_stream.Moonlight'], { stdio: 'ignore' });
+    if (check.status === 0) {
+      return {
+        installed: true,
+        bin: 'flatpak',
+        prefixArgs: ['run', 'com.moonlight_stream.Moonlight'],
+        mode: 'flatpak',
+      };
+    }
+  }
+  return { installed: false, bin: '', prefixArgs: [], mode: 'none' };
+}
+
+/**
+ * Detects installed Sunshine binary & its apps.json configuration path
+ */
+export function detectSunshine() {
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Sunshine', 'sunshine.exe'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Apollo', 'apollo.exe'),
+    ];
+    const appsJsonCandidates = [
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Sunshine', 'config', 'apps.json'),
+      path.join(process.env.APPDATA || '', 'Sunshine', 'apps.json'),
+    ];
+    const bin = candidates.find((p) => fs.existsSync(p)) || (cmdExists('sunshine') ? 'sunshine' : '');
+    const appsJson =
+      appsJsonCandidates.find((p) => fs.existsSync(p)) || appsJsonCandidates[0];
+    return { installed: Boolean(bin), bin, appsJson };
+  }
+
+  const appsJson = path.join(os.homedir(), '.config', 'sunshine', 'apps.json');
+  const installed = cmdExists('sunshine') || fs.existsSync(appsJson);
+  return { installed, bin: installed ? 'sunshine' : '', appsJson };
+}
+
+export function getStreamingStatus() {
+  return {
+    platform: process.platform,
+    config: loadStreamingConfig(),
+    moonlight: detectMoonlight(),
+    sunshine: detectSunshine(),
+  };
+}
+
+/**
+ * Exports all locally installed GameFin games into Sunshine's apps.json
+ * so the Bazzite/Legion Go Moonlight client can launch them directly with Cloud Saves!
+ */
+export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverUrl = '') {
+  const sun = detectSunshine();
+  const appsJsonPath = sun.appsJson;
+  fs.mkdirSync(path.dirname(appsJsonPath), { recursive: true });
+
+  let data = { env: {}, apps: [{ name: 'Desktop', 'image-path': 'desktop.png' }] };
+  if (fs.existsSync(appsJsonPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(appsJsonPath, 'utf8'));
+      if (parsed && Array.isArray(parsed.apps)) data = parsed;
+    } catch {
+      // keep default structure
+    }
+  }
+
+  let added = 0;
+  let updated = 0;
+  const nodeBin = process.execPath;
+
+  for (const [gameId, entry] of Object.entries(installedRegistry || {})) {
+    const title = entry.title || `GameFin #${gameId}`;
+    const serverArg = serverUrl ? ` --server "${serverUrl}"` : '';
+    const cmd = `"${nodeBin}" "${clientScriptPath}" play ${gameId}${serverArg}`;
+
+    const appEntry = {
+      name: title,
+      cmd,
+      'working-dir': entry.dir || path.dirname(entry.exe || clientScriptPath),
+      'exclude-global-prep-cmd': false,
+    };
+
+    const existingIdx = data.apps.findIndex(
+      (a) => String(a.name || '').toLowerCase() === title.toLowerCase()
+    );
+    if (existingIdx !== -1) {
+      data.apps[existingIdx] = { ...data.apps[existingIdx], ...appEntry };
+      updated += 1;
+    } else {
+      data.apps.push(appEntry);
+      added += 1;
+    }
+  }
+
+  fs.writeFileSync(appsJsonPath, JSON.stringify(data, null, 2), 'utf8');
+  return {
+    appsJsonPath,
+    added,
+    updated,
+    totalSunshineApps: data.apps.length,
+  };
+}
+
+/**
+ * Builds the Moonlight CLI arguments for streaming a game or Desktop from a Sunshine host
+ */
+export function buildMoonlightStreamArgs(appName, cfg = loadStreamingConfig()) {
+  const args = [];
+  if (cfg.resolution) args.push('--resolution', String(cfg.resolution));
+  if (cfg.fps) args.push('--fps', String(cfg.fps));
+  if (cfg.bitrateKbps) args.push('--bitrate', String(cfg.bitrateKbps));
+  if (cfg.codec && cfg.codec !== 'auto') args.push('--video-codec', String(cfg.codec));
+  if (cfg.fullscreen !== false) args.push('--fullscreen');
+  args.push('stream', cfg.hostIp, appName);
+  return args;
+}
+
+/**
+ * Spawns Moonlight to stream an app (or Desktop) or pair with a Sunshine host
+ */
+export function launchMoonlight(action, appName = 'Desktop', cfg = loadStreamingConfig()) {
+  const ml = detectMoonlight();
+  if (!ml.installed) {
+    throw new Error(
+      process.platform === 'linux'
+        ? 'Moonlight no está instalado. Tocá "Instalar Moonlight" (Flatpak) en este panel.'
+        : 'Moonlight no está instalado. Tocá "Instalar Moonlight" (winget) en este panel.'
+    );
+  }
+  if (!cfg.hostIp) {
+    throw new Error('Configurá primero la IP de tu PC Host (Sunshine), ej: 192.168.1.20');
+  }
+
+  const cliArgs =
+    action === 'pair'
+      ? ['pair', cfg.hostIp]
+      : buildMoonlightStreamArgs(appName, cfg);
+
+  const child = spawn(ml.bin, [...ml.prefixArgs, ...cliArgs], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return { child, command: `${ml.bin} ${[...ml.prefixArgs, ...cliArgs].join(' ')}` };
+}
+
+/**
+ * Spawns platform-native installer for Sunshine or Moonlight (winget on Windows, flatpak on Bazzite/Linux)
+ */
+export function installStreamingTool(tool) {
+  if (process.platform === 'win32') {
+    const pkgId =
+      tool === 'sunshine' ? 'LizardByte.Sunshine' : 'MoonlightGameStreamingProject.Moonlight';
+    return spawn(
+      'winget',
+      ['install', '--id', pkgId, '-e', '--accept-package-agreements', '--accept-source-agreements'],
+      { stdio: ['ignore', 'pipe', 'pipe'], shell: true }
+    );
+  }
+
+  // Bazzite / Linux (Flatpak)
+  if (tool === 'moonlight') {
+    return spawn('flatpak', ['install', '-y', 'flathub', 'com.moonlight_stream.Moonlight'], {
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+  }
+  return spawn('flatpak', ['install', '-y', 'flathub', 'dev.lizardbyte.app.Sunshine'], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+}

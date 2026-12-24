@@ -18,6 +18,7 @@ echo "2. Copying GameFin Duo launcher & client..."
 cp "$ROOT_DIR/launcher/gamefin-launcher.mjs" "$APPDIR/usr/share/gamefin/launcher/"
 cp "$ROOT_DIR/client/gamefin-client.mjs" "$APPDIR/usr/share/gamefin/client/"
 cp "$ROOT_DIR/client/deps-analyzer.mjs" "$APPDIR/usr/share/gamefin/client/"
+cp "$ROOT_DIR/client/streaming.mjs" "$APPDIR/usr/share/gamefin/client/"
 cp "$ROOT_DIR/client/package.json" "$APPDIR/usr/share/gamefin/client/"
 cp -r "$ROOT_DIR/client/node_modules" "$APPDIR/usr/share/gamefin/client/"
 

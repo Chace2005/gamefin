@@ -7,6 +7,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
+import {
+  getStreamingStatus,
+  installStreamingTool,
+  launchMoonlight,
+  saveStreamingConfig,
+  syncGamesToSunshine,
+} from '../client/streaming.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
@@ -91,6 +98,39 @@ function runClientTask(type, gameId, argsList) {
   child.on('close', (code) => {
     task.exitCode = code;
     if (code === 0) task.percent = 100;
+    task.status = code === 0 ? 'done' : 'error';
+  });
+  return task;
+}
+
+function attachChildTask(type, label, child, initialLog = '') {
+  const taskId = `${type}_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type,
+    gameId: label,
+    status: 'running',
+    logs: initialLog ? [initialLog] : [],
+    exitCode: null,
+    percent: 0,
+  };
+  tasks.set(taskId, task);
+
+  const pushChunk = (buf) => {
+    const lines = buf.toString('utf8').replace(/\r/g, '\n').split('\n').filter(Boolean);
+    for (const line of lines) {
+      task.logs.push(line);
+      if (task.logs.length > 200) task.logs.shift();
+    }
+  };
+  child.stdout?.on('data', pushChunk);
+  child.stderr?.on('data', pushChunk);
+  child.on('error', (err) => {
+    task.logs.push(`Error: ${err.message}`);
+    task.status = 'error';
+  });
+  child.on('close', (code) => {
+    task.exitCode = code;
     task.status = code === 0 ? 'done' : 'error';
   });
   return task;
@@ -736,6 +776,9 @@ const HTML_UI = `<!doctype html>
         <button class="dock-btn" onmouseenter="setDockLabel('Todos los Juegos (Buscar)')" onclick="openModal('libraryModal')" title="Todos los Juegos">
           <svg viewBox="0 0 24 24" fill="none" stroke="var(--hyb-icon-green)" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         </button>
+        <button class="dock-btn" onmouseenter="setDockLabel('Remote Play (Sunshine / Moonlight)')" onclick="openStreamModal()" title="Streaming PC -> Bazzite (Sunshine / Moonlight)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#32acb3" stroke-width="2.2"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/><polygon points="10 7 15 10 10 13 10 7" fill="#32acb3"/></svg>
+        </button>
         <button class="dock-btn" onmouseenter="setDockLabel('Emuladores (ROMs)')" onclick="openModal('emuModal')" title="Emuladores">
           <svg viewBox="0 0 24 24" fill="none" stroke="var(--hyb-icon-blue)" stroke-width="2.2"><rect x="2" y="6" width="20" height="12" rx="4"/><path d="M6 12h4"/><path d="M8 10v4"/><circle cx="15" cy="11" r="1" fill="var(--hyb-icon-blue)"/><circle cx="17.5" cy="13" r="1" fill="var(--hyb-icon-blue)"/></svg>
         </button>
@@ -760,6 +803,10 @@ const HTML_UI = `<!doctype html>
           <span class="btn-glyph">A</span>
           <span id="primaryActionText">Iniciar</span>
         </span>
+        <span id="streamHint" class="hint" style="display:none" onclick="streamFocusedGame()">
+          <span class="btn-glyph" style="background:#32acb3;color:#042f2e">L</span>
+          <span>Stream PC (Moonlight)</span>
+        </span>
         <span id="depsHint" class="hint" style="display:none" onclick="openDepsModal()">
           <span class="btn-glyph">R</span>
           <span>Dependencias (DX9/VC++)</span>
@@ -776,6 +823,56 @@ const HTML_UI = `<!doctype html>
           <span class="btn-glyph">+</span>
           <span>Emuladores</span>
         </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Sunshine / Moonlight Remote Play Modal -->
+  <div id="streamModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal">
+      <div class="modal-header">
+        <h2>📡 Remote Play en Red Local (Sunshine + Moonlight)</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <div id="streamStatusBox" style="font-size:13px;color:var(--hyb-muted);padding:10px 14px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)">
+          Detectando Moonlight y Sunshine...
+        </div>
+
+        <div class="field-row">
+          <input id="streamHostIp" type="text" placeholder="IP de tu PC Gamer (Host Sunshine), ej: 192.168.1.20" />
+          <select id="streamRes" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="720">720p</option>
+            <option value="1080" selected>1080p</option>
+            <option value="1440">1440p (Legion Go)</option>
+          </select>
+          <select id="streamFps" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="60" selected>60 FPS</option>
+            <option value="120">120 FPS</option>
+          </select>
+          <select id="streamBitrate" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="15000">15 Mbps</option>
+            <option value="30000" selected>30 Mbps</option>
+            <option value="50000">50 Mbps</option>
+            <option value="80000">80 Mbps (LAN)</option>
+          </select>
+        </div>
+
+        <div class="field-row">
+          <button class="action-btn" onclick="saveStreamCfg()">Guardar ajustes</button>
+          <button class="action-btn sec" onclick="runStreamAction('pair')">🔗 Emparejar PC (PIN)</button>
+          <button class="action-btn sec" onclick="runStreamAction('stream', 'Desktop')">🖥 Transmitir Escritorio</button>
+        </div>
+
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">Instalación y Sincronización 1-clic</strong>
+          <div class="field-row">
+            <button class="action-btn sec" onclick="syncSunshineApps()">📤 Exportar mis juegos a Sunshine (PC Host)</button>
+            <button id="btnInstallMoonlight" class="action-btn sec" onclick="installStreamPkg('moonlight')">⬇ Instalar Moonlight</button>
+            <button id="btnInstallSunshine" class="action-btn sec" onclick="installStreamPkg('sunshine')">⬇ Instalar Sunshine</button>
+          </div>
+          <div id="streamNotice" style="font-size:12px;color:#34d399"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1049,6 +1146,7 @@ const HTML_UI = `<!doctype html>
         : 'Instalar por LAN';
       document.getElementById('uninstallHint').style.display = activeInstalled ? 'inline-flex' : 'none';
       document.getElementById('depsHint').style.display = activeInstalled ? 'inline-flex' : 'none';
+      document.getElementById('streamHint').style.display = state.streaming?.config?.hostIp ? 'inline-flex' : 'none';
 
       const bgCover = coverUrlOf(active);
       document.getElementById('ambientBg').style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
@@ -1243,6 +1341,91 @@ const HTML_UI = `<!doctype html>
       pollTask();
     }
 
+    async function loadStreamingStatus() {
+      try {
+        state.streaming = await api('/launcher/api/streaming/status');
+        const cfg = state.streaming.config || {};
+        document.getElementById('streamHostIp').value = cfg.hostIp || '';
+        document.getElementById('streamRes').value = String(cfg.resolution || '1080');
+        document.getElementById('streamFps').value = String(cfg.fps || '60');
+        document.getElementById('streamBitrate').value = String(cfg.bitrateKbps || '30000');
+        const ml = state.streaming.moonlight;
+        const sun = state.streaming.sunshine;
+        document.getElementById('streamStatusBox').innerHTML =
+          'Moonlight (Cliente): <strong style="color:' + (ml.installed ? '#34d399' : '#fbbf24') + '">' +
+          (ml.installed ? '✓ Instalado (' + ml.mode + ')' : 'No instalado') +
+          '</strong> &nbsp;|&nbsp; Sunshine (Host PC): <strong style="color:' + (sun.installed ? '#34d399' : '#fbbf24') + '">' +
+          (sun.installed ? '✓ Instalado' : 'No instalado') + '</strong>';
+        renderCarousel();
+      } catch {}
+    }
+
+    async function openStreamModal() {
+      openModal('streamModal');
+      document.getElementById('streamNotice').textContent = '';
+      await loadStreamingStatus();
+    }
+
+    async function saveStreamCfg() {
+      await api('/launcher/api/streaming/config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostIp: document.getElementById('streamHostIp').value.trim(),
+          resolution: document.getElementById('streamRes').value,
+          fps: document.getElementById('streamFps').value,
+          bitrateKbps: Number(document.getElementById('streamBitrate').value),
+        }),
+      });
+      await loadStreamingStatus();
+      document.getElementById('streamNotice').textContent = '✓ Configuración de streaming guardada. Ahora podés pulsar [L] en cualquier juego.';
+    }
+
+    async function runStreamAction(action, appName = 'Desktop') {
+      const res = await api('/launcher/api/streaming/stream', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action, appName }),
+      });
+      if (res.error) {
+        document.getElementById('streamNotice').textContent = '✖ ' + res.error;
+        return;
+      }
+      state.activeTask = res.task;
+      document.getElementById('taskTitle').textContent =
+        action === 'pair' ? '🔗 Emparejando Moonlight con PC (PIN)' : '📡 Transmitiendo vía Moonlight — ' + appName;
+      openModal('taskModal');
+      pollTask();
+    }
+
+    function streamFocusedGame() {
+      const g = state.games[state.selectedIndex];
+      if (!g) return;
+      runStreamAction('stream', g.title);
+    }
+
+    async function syncSunshineApps() {
+      const res = await api('/launcher/api/streaming/sync-sunshine', { method: 'POST' });
+      if (res.error) {
+        document.getElementById('streamNotice').textContent = '✖ ' + res.error;
+      } else {
+        document.getElementById('streamNotice').textContent =
+          '✓ Exportados a Sunshine (' + res.added + ' nuevos, ' + res.updated + ' actualizados). Reiniciá Sunshine en tu PC Host.';
+      }
+    }
+
+    async function installStreamPkg(tool) {
+      const res = await api('/launcher/api/streaming/install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tool }),
+      });
+      state.activeTask = res.task;
+      document.getElementById('taskTitle').textContent = '⬇ Instalando ' + tool + '...';
+      openModal('taskModal');
+      pollTask();
+    }
+
     // Keyboard navigation (Switch 2 style)
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { closeModals(); return; }
@@ -1250,6 +1433,7 @@ const HTML_UI = `<!doctype html>
       if (e.key === 'ArrowRight') { e.preventDefault(); selectIndex(state.selectedIndex + 1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); selectIndex(state.selectedIndex - 1); }
       else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activateFocused(); }
+      else if (e.key.toLowerCase() === 'l') { streamFocusedGame(); }
       else if (e.key.toLowerCase() === 'r') { openDepsModal(); }
       else if (e.key.toLowerCase() === 'x' || e.key.toLowerCase() === 'd') { uninstallFocused(); }
       else if (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 's') { e.preventDefault(); openModal('libraryModal'); }
@@ -1286,6 +1470,7 @@ const HTML_UI = `<!doctype html>
     requestAnimationFrame(pollGamepad);
 
     init();
+    loadStreamingStatus();
   </script>
 </body>
 </html>`;
@@ -1392,6 +1577,32 @@ const server = http.createServer(async (req, res) => {
       const parts = url.pathname.split('/');
       const id = parts[parts.length - 2];
       const task = runClientTask('deps', id, ['deps', String(id), '--fix']);
+      return json({ task });
+    }
+    if (url.pathname === '/launcher/api/streaming/status') {
+      return json(getStreamingStatus());
+    }
+    if (url.pathname === '/launcher/api/streaming/config' && req.method === 'POST') {
+      const body = await readBody(req);
+      return json({ ok: true, config: saveStreamingConfig(body) });
+    }
+    if (url.pathname === '/launcher/api/streaming/sync-sunshine' && req.method === 'POST') {
+      const cfg = readJson(CONFIG_PATH, {});
+      const reg = readJson(REGISTRY_PATH, {});
+      const res = syncGamesToSunshine(reg, CLIENT_SCRIPT, cfg.server || '');
+      return json(res);
+    }
+    if (url.pathname === '/launcher/api/streaming/stream' && req.method === 'POST') {
+      const body = await readBody(req);
+      const { child, command } = launchMoonlight(body.action || 'stream', body.appName || 'Desktop');
+      const task = attachChildTask('stream', body.appName || 'Desktop', child, `▶ ${command}`);
+      return json({ task });
+    }
+    if (url.pathname === '/launcher/api/streaming/install' && req.method === 'POST') {
+      const body = await readBody(req);
+      const tool = body.tool === 'sunshine' ? 'sunshine' : 'moonlight';
+      const child = installStreamingTool(tool);
+      const task = attachChildTask('install-stream', tool, child, `⬇ Instalando ${tool}...`);
       return json({ task });
     }
     if (url.pathname === '/launcher/api/emulators' && req.method === 'POST') {
