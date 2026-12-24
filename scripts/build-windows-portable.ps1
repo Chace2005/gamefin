@@ -19,6 +19,7 @@ Copy-Item -Recurse (Join-Path $Root "client\node_modules") (Join-Path $Stage "cl
 
 Copy-Item (Join-Path $Root "windows\GameFin-Duo.vbs") $Stage
 Copy-Item (Join-Path $Root "windows\GameFin-Duo.ps1") $Stage
+Copy-Item (Join-Path $Root "windows\display-res.ps1") $Stage
 
 if (Test-Path $OutZip) { Remove-Item -Force $OutZip }
 Compress-Archive -Path "$Stage\*" -DestinationPath $OutZip -CompressionLevel Optimal

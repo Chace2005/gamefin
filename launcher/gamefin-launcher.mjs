@@ -842,9 +842,10 @@ const HTML_UI = `<!doctype html>
         <div class="field-row">
           <input id="streamHostIp" type="text" placeholder="IP de tu PC Gamer (Host Sunshine), ej: 192.168.1.20" />
           <select id="streamRes" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
-            <option value="720">720p</option>
-            <option value="1080" selected>1080p</option>
-            <option value="1440">1440p (Legion Go)</option>
+            <option value="720p">720p (1280×720 — Bajo consumo)</option>
+            <option value="800p" selected>800p (1280×800 — Lenovo 16:10)</option>
+            <option value="1080p">1080p (1920×1080)</option>
+            <option value="1440p">1440p (2560×1440)</option>
           </select>
           <select id="streamFps" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
             <option value="60" selected>60 FPS</option>
@@ -852,11 +853,16 @@ const HTML_UI = `<!doctype html>
           </select>
           <select id="streamBitrate" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
             <option value="15000">15 Mbps</option>
-            <option value="30000" selected>30 Mbps</option>
-            <option value="50000">50 Mbps</option>
+            <option value="25000" selected>25 Mbps</option>
+            <option value="40000">40 Mbps</option>
             <option value="80000">80 Mbps (LAN)</option>
           </select>
         </div>
+
+        <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
+          <input id="streamAutoRes" type="checkbox" checked style="width:16px;height:16px;accent-color:#32acb3" />
+          <span>Ajustar automáticamente la resolución del monitor de la PC Host a la de Bazzite (reduce carga de GPU y restaura al salir)</span>
+        </label>
 
         <div class="field-row">
           <button class="action-btn" onclick="saveStreamCfg()">Guardar ajustes</button>
@@ -1346,9 +1352,10 @@ const HTML_UI = `<!doctype html>
         state.streaming = await api('/launcher/api/streaming/status');
         const cfg = state.streaming.config || {};
         document.getElementById('streamHostIp').value = cfg.hostIp || '';
-        document.getElementById('streamRes').value = String(cfg.resolution || '1080');
+        document.getElementById('streamRes').value = String(cfg.resolution || '800p');
         document.getElementById('streamFps').value = String(cfg.fps || '60');
-        document.getElementById('streamBitrate').value = String(cfg.bitrateKbps || '30000');
+        document.getElementById('streamBitrate').value = String(cfg.bitrateKbps || '25000');
+        document.getElementById('streamAutoRes').checked = cfg.autoMatchResolution !== false;
         const ml = state.streaming.moonlight;
         const sun = state.streaming.sunshine;
         document.getElementById('streamStatusBox').innerHTML =
@@ -1375,6 +1382,7 @@ const HTML_UI = `<!doctype html>
           resolution: document.getElementById('streamRes').value,
           fps: document.getElementById('streamFps').value,
           bitrateKbps: Number(document.getElementById('streamBitrate').value),
+          autoMatchResolution: document.getElementById('streamAutoRes').checked,
         }),
       });
       await loadStreamingStatus();

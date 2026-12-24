@@ -16,11 +16,12 @@ export function loadStreamingConfig() {
   }
   return {
     hostIp: '',
-    resolution: '1080',
+    resolution: '800p',
     fps: '60',
-    bitrateKbps: 30000,
+    bitrateKbps: 25000,
     codec: 'auto', // auto | hevc | av1 | h264
     fullscreen: true,
+    autoMatchResolution: true,
   };
 }
 
@@ -126,6 +127,32 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
     }
   }
 
+  const cfg = loadStreamingConfig();
+  const rootDir = path.resolve(path.dirname(clientScriptPath), '..');
+  const displayScriptCandidates = [
+    path.join(rootDir, 'display-res.ps1'),
+    path.join(rootDir, 'windows', 'display-res.ps1'),
+  ];
+  const displayScript =
+    displayScriptCandidates.find((p) => fs.existsSync(p)) || displayScriptCandidates[1];
+
+  const autoResPrepCmd =
+    cfg.autoMatchResolution !== false
+      ? [
+          {
+            do: `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${displayScript}" set %SUNSHINE_CLIENT_WIDTH% %SUNSHINE_CLIENT_HEIGHT% %SUNSHINE_CLIENT_FPS%`,
+            undo: `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${displayScript}" restore`,
+            elevated: false,
+          },
+        ]
+      : [];
+
+  // Also apply automatic resolution matching to Desktop app in Sunshine
+  const desktopApp = data.apps.find((a) => String(a.name || '').toLowerCase() === 'desktop');
+  if (desktopApp && autoResPrepCmd.length > 0) {
+    desktopApp['prep-cmd'] = autoResPrepCmd;
+  }
+
   let added = 0;
   let updated = 0;
   const nodeBin = process.execPath;
@@ -140,6 +167,7 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
       cmd,
       'working-dir': entry.dir || path.dirname(entry.exe || clientScriptPath),
       'exclude-global-prep-cmd': false,
+      ...(autoResPrepCmd.length > 0 ? { 'prep-cmd': autoResPrepCmd } : {}),
     };
 
     const existingIdx = data.apps.findIndex(
@@ -159,16 +187,31 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
     appsJsonPath,
     added,
     updated,
+    autoMatchResolution: autoResPrepCmd.length > 0,
     totalSunshineApps: data.apps.length,
   };
 }
+
+const RESOLUTION_MAP = {
+  '720': '1280x720',
+  '720p': '1280x720',
+  '800': '1280x800',
+  '800p': '1280x800',
+  '1080': '1920x1080',
+  '1080p': '1920x1080',
+  '1440': '2560x1440',
+  '1440p': '2560x1440',
+};
 
 /**
  * Builds the Moonlight CLI arguments for streaming a game or Desktop from a Sunshine host
  */
 export function buildMoonlightStreamArgs(appName, cfg = loadStreamingConfig()) {
   const args = [];
-  if (cfg.resolution) args.push('--resolution', String(cfg.resolution));
+  if (cfg.resolution) {
+    const mapped = RESOLUTION_MAP[String(cfg.resolution).toLowerCase()] || String(cfg.resolution);
+    args.push('--resolution', mapped);
+  }
   if (cfg.fps) args.push('--fps', String(cfg.fps));
   if (cfg.bitrateKbps) args.push('--bitrate', String(cfg.bitrateKbps));
   if (cfg.codec && cfg.codec !== 'auto') args.push('--video-codec', String(cfg.codec));
