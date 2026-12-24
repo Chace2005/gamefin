@@ -7,6 +7,11 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import archiver from 'archiver';
+import {
+  analyzeGameDependencies,
+  getWinePrefixForGame,
+  installMissingDependencies,
+} from './deps-analyzer.mjs';
 
 const args = process.argv.slice(2);
 const command = args[0];
@@ -540,6 +545,15 @@ async function cmdInstall() {
   console.log(`\n✓ Listo en: ${gameDestDir}`);
   if (detectedExe) {
     console.log(`▶ Ejecutable detectado: ${detectedExe}`);
+    try {
+      const depReport = analyzeGameDependencies(gameDestDir, gameId);
+      if (depReport.missing.length > 0) {
+        console.log(`⚠ Dependencias faltantes detectadas: ${depReport.missing.map((m) => m.name).join(', ')}`);
+        console.log(`  Podés instalarlas automáticamente con: node client/gamefin-client.mjs deps ${gameId} --fix`);
+      }
+    } catch {
+      // ignore analysis errors on install
+    }
     console.log(`  Ahora podés jugar con sincronización automática usando:`);
     console.log(`  node client/gamefin-client.mjs play ${gameId} --server ${SERVER}\n`);
   } else {
@@ -628,18 +642,23 @@ async function cmdPlay() {
   let spawnBin = exePath;
   let spawnArgs = launchArgs;
 
+  let spawnEnv = { ...process.env };
   if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.exe') {
+    const winePrefix = getWinePrefixForGame(gameId);
+    fs.mkdirSync(winePrefix, { recursive: true });
+    spawnEnv.WINEPREFIX = winePrefix;
+
     const hasCmd = (c) => spawnSync('which', [c], { stdio: 'ignore' }).status === 0;
     const customRunner = process.env.GAMEFIN_WINE_RUNNER || '';
     if (customRunner) {
       spawnBin = customRunner;
       spawnArgs = [exePath, ...launchArgs];
     } else if (hasCmd('umu-run')) {
-      console.log('🐧 Bazzite/Linux detectado: lanzando .exe con umu-run (Proton)...');
+      console.log(`🐧 Bazzite/Linux detectado: lanzando .exe con umu-run (WINEPREFIX=${winePrefix})...`);
       spawnBin = 'umu-run';
       spawnArgs = [exePath, ...launchArgs];
     } else if (hasCmd('wine')) {
-      console.log('🐧 Linux detectado: lanzando .exe con wine...');
+      console.log(`🐧 Linux detectado: lanzando .exe con wine (WINEPREFIX=${winePrefix})...`);
       spawnBin = 'wine';
       spawnArgs = [exePath, ...launchArgs];
     }
@@ -647,6 +666,7 @@ async function cmdPlay() {
 
   const res = spawnSync(spawnBin, spawnArgs, {
     cwd: path.dirname(exePath),
+    env: spawnEnv,
     stdio: 'inherit',
     shell: process.platform === 'win32' && path.extname(exePath).toLowerCase() === '.bat',
   });
@@ -764,6 +784,50 @@ function cmdEmulator() {
   console.error(`Subcomando desconocido: ${sub}`);
 }
 
+function cmdDeps() {
+  const gameId = getPositionalArg(1);
+  if (!gameId) {
+    console.error('Uso: deps <gameId> [--fix] [--dir <ruta_opcional>]');
+    process.exit(1);
+  }
+  const reg = loadRegistry();
+  const entry = reg[String(gameId)];
+  const dir = getFlag('dir', entry?.dir || '');
+  if (!dir || !fs.existsSync(dir)) {
+    console.error(`No se encontró instalación local para el juego #${gameId}. Instalalo primero o pasá --dir.`);
+    process.exit(1);
+  }
+
+  console.log(`\n🔍 Analizando binarios (.exe/.dll) en: ${dir}...`);
+  const report = analyzeGameDependencies(dir, gameId);
+  console.log(`   Binarios PE analizados: ${report.scannedBinariesCount}`);
+  if (report.winePrefix) console.log(`   Prefijo Wine/Proton: ${report.winePrefix}`);
+
+  if (report.detected.length === 0) {
+    console.log('\n✓ No se detectaron dependencias antiguas problemáticas (DirectX 9 / VC++ / PhysX / OpenAL).\n');
+  } else {
+    console.log('\nDependencias detectadas:');
+    for (const d of report.detected) {
+      const status = d.advisory ? 'ℹ AVISO' : d.installed ? `✓ INSTALADO (${d.where})` : '✖ FALTA';
+      console.log(`  [${status}] ${d.name} (${d.matchedDlls.join(', ')})`);
+      if (d.advisory) console.log(`     → ${d.advisory}`);
+    }
+    console.log('');
+  }
+
+  if (report.bundledRedists.length > 0) {
+    console.log(`📦 Redistributables incluidos en la carpeta: ${report.bundledRedists.map((f) => path.basename(f)).join(', ')}`);
+  }
+
+  if (hasFlag('fix')) {
+    console.log('\n🛠 Instalando dependencias faltantes...\n');
+    installMissingDependencies(report, console.log);
+  } else if (report.missing.length > 0) {
+    console.log(`💡 Ejecutá con --fix para instalarlas automáticamente:`);
+    console.log(`   node client/gamefin-client.mjs deps ${gameId} --fix\n`);
+  }
+}
+
 // Run CLI only when executed directly
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('gamefin-client.mjs')) {
   try {
@@ -773,6 +837,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       await cmdDiscover();
     } else if (command === 'emulator') {
       cmdEmulator();
+    } else if (command === 'deps') {
+      cmdDeps();
     } else {
       await ensureServer();
       if (command === 'list') {

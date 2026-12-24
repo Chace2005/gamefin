@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
@@ -759,6 +760,10 @@ const HTML_UI = `<!doctype html>
           <span class="btn-glyph">A</span>
           <span id="primaryActionText">Iniciar</span>
         </span>
+        <span id="depsHint" class="hint" style="display:none" onclick="openDepsModal()">
+          <span class="btn-glyph">R</span>
+          <span>Dependencias (DX9/VC++)</span>
+        </span>
         <span id="uninstallHint" class="hint" style="display:none" onclick="uninstallFocused()">
           <span class="btn-glyph">X</span>
           <span>Desinstalar</span>
@@ -771,6 +776,23 @@ const HTML_UI = `<!doctype html>
           <span class="btn-glyph">+</span>
           <span>Emuladores</span>
         </span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dependencies (DirectX 9 / VC++ / PhysX / Proton) Modal -->
+  <div id="depsModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal">
+      <div class="modal-header">
+        <h2 id="depsTitle">Analizador de Dependencias (DX9 / VC++)</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+      </div>
+      <div class="modal-body">
+        <div id="depsSummary" style="font-size:13px;color:var(--hyb-muted)">Analizando ejecutables (.exe/.dll)...</div>
+        <div id="depsList" style="display:flex;flex-direction:column;gap:8px"></div>
+        <div class="field-row" style="margin-top:6px">
+          <button id="btnFixDeps" class="action-btn" style="display:none" onclick="fixFocusedDeps()">🛠 Instalar lo que falta automáticamente</button>
+        </div>
       </div>
     </div>
   </div>
@@ -1022,6 +1044,7 @@ const HTML_UI = `<!doctype html>
       document.getElementById('focusedIcon').className = 'cartridge-icon' + (activeInstalled ? '' : ' cloud');
       document.getElementById('primaryActionText').textContent = activeInstalled ? 'Jugar (Cloud Sync)' : 'Instalar por LAN';
       document.getElementById('uninstallHint').style.display = activeInstalled ? 'inline-flex' : 'none';
+      document.getElementById('depsHint').style.display = activeInstalled ? 'inline-flex' : 'none';
 
       const bgCover = coverUrlOf(active);
       document.getElementById('ambientBg').style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
@@ -1150,6 +1173,59 @@ const HTML_UI = `<!doctype html>
         : 'Todavía no configuraste emuladores.';
     }
 
+    async function openDepsModal() {
+      const g = state.games[state.selectedIndex];
+      if (!g || !state.installed[String(g.id)]) return;
+      openModal('depsModal');
+      document.getElementById('depsTitle').textContent = 'Dependencias — ' + g.title;
+      document.getElementById('depsSummary').textContent = 'Analizando binarios (.exe/.dll) instalados...';
+      document.getElementById('depsList').innerHTML = '';
+      document.getElementById('btnFixDeps').style.display = 'none';
+
+      const res = await api('/launcher/api/deps/' + g.id);
+      if (res.error) {
+        document.getElementById('depsSummary').textContent = 'Error: ' + res.error;
+        return;
+      }
+      const rep = res.report;
+      document.getElementById('depsSummary').textContent =
+        'Binarios PE analizados: ' + rep.scannedBinariesCount +
+        (rep.winePrefix ? ' • Prefijo Bazzite/Wine: ' + rep.winePrefix : ' • Sistema: ' + rep.platform);
+
+      if (!rep.detected.length) {
+        document.getElementById('depsList').innerHTML =
+          '<div style="padding:12px;border-radius:12px;background:var(--hyb-bg);color:#34d399;font-size:13px">✓ No se detectaron librerías antiguas faltantes (DX9/VC++/PhysX/OpenAL).</div>';
+      } else {
+        document.getElementById('depsList').innerHTML = rep.detected.map(d => {
+          const ok = d.installed;
+          const color = d.advisory ? '#fbbf24' : (ok ? '#34d399' : '#f87171');
+          const tag = d.advisory ? 'AVISO' : (ok ? 'INSTALADO' : 'FALTA');
+          return \`
+            <div style="padding:10px 14px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-separator);display:flex;justify-content:space-between;align-items:center;gap:10px">
+              <div>
+                <div style="font-weight:700;font-size:13px;color:var(--hyb-fg)">\${d.name}</div>
+                <div style="font-size:11px;color:var(--hyb-muted)">\${d.matchedDlls.join(', ')}\${d.advisory ? ' — ' + d.advisory : ''}</div>
+              </div>
+              <span style="font-size:11px;font-weight:800;color:\${color};white-space:nowrap">\${tag}</span>
+            </div>\`;
+        }).join('');
+      }
+
+      if (rep.missing.length > 0 || rep.bundledRedists.length > 0) {
+        document.getElementById('btnFixDeps').style.display = 'inline-block';
+      }
+    }
+
+    async function fixFocusedDeps() {
+      const g = state.games[state.selectedIndex];
+      if (!g) return;
+      const res = await api('/launcher/api/deps/' + g.id + '/fix', { method: 'POST' });
+      state.activeTask = res.task;
+      document.getElementById('taskTitle').textContent = '🛠 Instalando dependencias (DX9 / VC++) — ' + g.title;
+      openModal('taskModal');
+      pollTask();
+    }
+
     // Keyboard navigation (Switch 2 style)
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') { closeModals(); return; }
@@ -1157,6 +1233,7 @@ const HTML_UI = `<!doctype html>
       if (e.key === 'ArrowRight') { e.preventDefault(); selectIndex(state.selectedIndex + 1); }
       else if (e.key === 'ArrowLeft') { e.preventDefault(); selectIndex(state.selectedIndex - 1); }
       else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); activateFocused(); }
+      else if (e.key.toLowerCase() === 'r') { openDepsModal(); }
       else if (e.key.toLowerCase() === 'x' || e.key.toLowerCase() === 'd') { uninstallFocused(); }
       else if (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 's') { e.preventDefault(); openModal('libraryModal'); }
     });
@@ -1269,6 +1346,20 @@ const server = http.createServer(async (req, res) => {
       delete reg[id];
       writeJson(REGISTRY_PATH, reg);
       return json({ ok: true });
+    }
+    if (url.pathname.startsWith('/launcher/api/deps/') && req.method === 'GET') {
+      const id = url.pathname.split('/').pop();
+      const reg = readJson(REGISTRY_PATH, {});
+      const entry = reg[id];
+      if (!entry?.dir) return json({ error: 'El juego no está instalado localmente todavía.' }, 404);
+      const report = analyzeGameDependencies(entry.dir, id);
+      return json({ report });
+    }
+    if (url.pathname.startsWith('/launcher/api/deps/') && url.pathname.endsWith('/fix') && req.method === 'POST') {
+      const parts = url.pathname.split('/');
+      const id = parts[parts.length - 2];
+      const task = runClientTask('deps', id, ['deps', String(id), '--fix']);
+      return json({ task });
     }
     if (url.pathname === '/launcher/api/emulators' && req.method === 'POST') {
       const body = await readBody(req);
