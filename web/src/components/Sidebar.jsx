@@ -1,0 +1,161 @@
+import {
+  FolderPlus,
+  Gamepad2,
+  HardDrive,
+  Heart,
+  Library,
+  RefreshCw,
+  Save,
+  Settings,
+} from 'lucide-react';
+import { formatBytes } from '../api.js';
+
+export default function Sidebar({
+  serverName,
+  libraries,
+  stats,
+  activeView,
+  selectedLibraryId,
+  scanning,
+  onSelectView,
+  onSelectLibrary,
+  onOpenLibraryModal,
+  onOpenSettings,
+  onScanAll,
+}) {
+  return (
+    <aside className="w-64 shrink-0 border-r border-jf-border bg-jf-surface/95 flex flex-col h-screen sticky top-0">
+      {/* Brand */}
+      <div className="px-5 py-5 border-b border-jf-border flex items-center gap-3">
+        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-jf-cyan to-jf-purple flex items-center justify-center shadow-lg shadow-jf-cyan/20">
+          <Gamepad2 className="w-6 h-6 text-white" />
+        </div>
+        <div className="min-w-0">
+          <h1 className="font-bold text-lg tracking-tight text-white truncate">{serverName}</h1>
+          <p className="text-xs text-slate-400">Servidor de Juegos</p>
+        </div>
+      </div>
+
+      {/* Main Navigation */}
+      <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
+        <button
+          onClick={() => {
+            onSelectLibrary(null);
+            onSelectView('all');
+          }}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+            activeView === 'all' && !selectedLibraryId
+              ? 'bg-gradient-to-r from-jf-cyan/20 to-jf-purple/20 text-white border border-jf-cyan/30'
+              : 'text-slate-300 hover:bg-jf-card hover:text-white'
+          }`}
+        >
+          <Library className="w-4 h-4 text-jf-cyan" />
+          <span className="flex-1 text-left">Todos los juegos</span>
+          <span className="text-xs text-slate-400">{stats?.games_count ?? 0}</span>
+        </button>
+
+        <button
+          onClick={() => {
+            onSelectLibrary(null);
+            onSelectView('favorites');
+          }}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+            activeView === 'favorites'
+              ? 'bg-gradient-to-r from-jf-cyan/20 to-jf-purple/20 text-white border border-jf-cyan/30'
+              : 'text-slate-300 hover:bg-jf-card hover:text-white'
+          }`}
+        >
+          <Heart className="w-4 h-4 text-rose-400" />
+          <span className="flex-1 text-left">Favoritos</span>
+        </button>
+
+        <button
+          onClick={() => {
+            onSelectLibrary(null);
+            onSelectView('saves');
+          }}
+          className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
+            activeView === 'saves'
+              ? 'bg-gradient-to-r from-jf-cyan/20 to-jf-purple/20 text-white border border-jf-cyan/30'
+              : 'text-slate-300 hover:bg-jf-card hover:text-white'
+          }`}
+        >
+          <Save className="w-4 h-4 text-emerald-400" />
+          <span className="flex-1 text-left">Partidas guardadas</span>
+          <span className="text-xs text-slate-400">{stats?.saves_count ?? 0}</span>
+        </button>
+
+        {/* Libraries section */}
+        <div className="pt-5 pb-1 px-3 flex items-center justify-between">
+          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            Bibliotecas
+          </span>
+          <button
+            onClick={onOpenLibraryModal}
+            title="Agregar o gestionar bibliotecas"
+            className="text-slate-400 hover:text-jf-cyan transition"
+          >
+            <FolderPlus className="w-4 h-4" />
+          </button>
+        </div>
+
+        {libraries.length === 0 ? (
+          <button
+            onClick={onOpenLibraryModal}
+            className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-jf-border text-xs text-slate-400 hover:border-jf-cyan hover:text-jf-cyan transition"
+          >
+            + Agregar carpeta de disco
+          </button>
+        ) : (
+          libraries.map((lib) => (
+            <button
+              key={lib.id}
+              onClick={() => {
+                onSelectView('all');
+                onSelectLibrary(lib.id);
+              }}
+              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
+                selectedLibraryId === lib.id
+                  ? 'bg-jf-card text-white border border-jf-cyan/40'
+                  : 'text-slate-300 hover:bg-jf-card/70 hover:text-white'
+              }`}
+            >
+              <HardDrive className="w-4 h-4 shrink-0 text-jf-purple" />
+              <span className="flex-1 text-left truncate">{lib.name}</span>
+              <span className="text-xs text-slate-500">{lib.game_count ?? 0}</span>
+            </button>
+          ))
+        )}
+      </nav>
+
+      {/* Bottom stats & actions */}
+      <div className="p-3 border-t border-jf-border space-y-2 bg-jf-bg/50">
+        {stats && (
+          <div className="px-2 py-1.5 text-[11px] text-slate-400 flex justify-between">
+            <span>Respaldo total</span>
+            <span className="text-slate-200 font-medium">
+              {formatBytes(stats.games_size_bytes)}
+            </span>
+          </div>
+        )}
+        <div className="flex gap-2">
+          <button
+            onClick={onScanAll}
+            disabled={scanning}
+            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-xs font-medium text-slate-200 transition disabled:opacity-50"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin text-jf-cyan' : ''}`} />
+            {scanning ? 'Escaneando...' : 'Escanear'}
+          </button>
+          <button
+            onClick={onOpenSettings}
+            title="Ajustes del servidor y cliente"
+            className="px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 hover:text-white transition"
+          >
+            <Settings className="w-4 h-4" />
+          </button>
+        </div>
+      </div>
+    </aside>
+  );
+}

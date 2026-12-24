@@ -1,0 +1,15 @@
+{
+  "name": "gamefin-client",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "gamefin": "./gamefin-client.mjs"
+  },
+  "scripts": {
+    "start": "node gamefin-client.mjs"
+  },
+  "dependencies": {
+    "archiver": "^7.0.1"
+  }
+}

@@ -1,0 +1,266 @@
+import { FolderPlus, Gamepad2, Search } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { api } from './api.js';
+import GameCard from './components/GameCard.jsx';
+import GameDetailModal from './components/GameDetailModal.jsx';
+import LibraryModal from './components/LibraryModal.jsx';
+import SavesView from './components/SavesView.jsx';
+import SettingsModal from './components/SettingsModal.jsx';
+import Sidebar from './components/Sidebar.jsx';
+
+export default function App() {
+  const [serverName, setServerName] = useState('GameFin');
+  const [libraries, setLibraries] = useState([]);
+  const [stats, setStats] = useState(null);
+  const [games, setGames] = useState([]);
+  const [loading, setLoading] = useState(true);
+  const [scanning, setScanning] = useState(false);
+
+  // Navigation & filters
+  const [activeView, setActiveView] = useState('all'); // 'all' | 'favorites' | 'saves'
+  const [selectedLibraryId, setSelectedLibraryId] = useState(null);
+  const [search, setSearch] = useState('');
+  const [gameType, setGameType] = useState('');
+  const [sort, setSort] = useState('title');
+
+  // Modals
+  const [selectedGameId, setSelectedGameId] = useState(null);
+  const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+
+  const loadMeta = useCallback(async () => {
+    const [libRes, statsRes, settingsRes] = await Promise.all([
+      api.getLibraries(),
+      api.getStats(),
+      api.getSettings(),
+    ]);
+    setLibraries(libRes.libraries || []);
+    setStats(statsRes);
+    setServerName(settingsRes.server_name || 'GameFin');
+  }, []);
+
+  const loadGames = useCallback(async () => {
+    if (activeView === 'saves') return;
+    setLoading(true);
+    try {
+      const res = await api.getGames({
+        q: search,
+        library_id: selectedLibraryId || undefined,
+        game_type: gameType || undefined,
+        favorite: activeView === 'favorites' ? '1' : undefined,
+        sort,
+      });
+      setGames(res.games || []);
+    } finally {
+      setLoading(false);
+    }
+  }, [activeView, search, selectedLibraryId, gameType, sort]);
+
+  useEffect(() => {
+    loadMeta();
+  }, [loadMeta]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadGames();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [loadGames]);
+
+  async function handleScanAll() {
+    setScanning(true);
+    try {
+      await api.scanAllLibraries();
+      await loadMeta();
+      await loadGames();
+    } finally {
+      setScanning(false);
+    }
+  }
+
+  async function handleToggleFavorite(game) {
+    await api.updateGame(game.id, { favorite: !game.favorite });
+    await loadGames();
+  }
+
+  const currentLibrary = libraries.find((l) => l.id === selectedLibraryId);
+
+  return (
+    <div className="min-h-screen flex bg-jf-bg text-slate-100">
+      <Sidebar
+        serverName={serverName}
+        libraries={libraries}
+        stats={stats}
+        activeView={activeView}
+        selectedLibraryId={selectedLibraryId}
+        scanning={scanning}
+        onSelectView={setActiveView}
+        onSelectLibrary={setSelectedLibraryId}
+        onOpenLibraryModal={() => setShowLibraryModal(true)}
+        onOpenSettings={() => setShowSettingsModal(true)}
+        onScanAll={handleScanAll}
+      />
+
+      <main className="flex-1 min-w-0 flex flex-col">
+        {/* Top bar */}
+        <header className="sticky top-0 z-20 px-6 py-4 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-3">
+          {activeView !== 'saves' ? (
+            <>
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar juego, plataforma o género..."
+                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-jf-cyan"
+                />
+              </div>
+
+              <select
+                value={gameType}
+                onChange={(e) => setGameType(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+              >
+                <option value="">Todos los tipos</option>
+                <option value="installer">Instaladores</option>
+                <option value="portable">Portables</option>
+                <option value="iso">Imágenes ISO</option>
+                <option value="rom">ROMs</option>
+                <option value="archive">Comprimidos</option>
+              </select>
+
+              <select
+                value={sort}
+                onChange={(e) => setSort(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+              >
+                <option value="title">Ordenar: A-Z</option>
+                <option value="recent">Más recientes</option>
+                <option value="size">Mayor tamaño</option>
+              </select>
+            </>
+          ) : (
+            <div className="flex-1 text-sm text-slate-400">
+              Centro de copias de seguridad de progreso
+            </div>
+          )}
+
+          <button
+            onClick={() => setShowLibraryModal(true)}
+            className="ml-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-md shadow-jf-cyan/15"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span className="hidden sm:inline">Bibliotecas</span>
+          </button>
+        </header>
+
+        {/* Main content */}
+        <div className="p-6 flex-1">
+          {activeView === 'saves' ? (
+            <SavesView
+              onOpenGame={(id) => setSelectedGameId(id)}
+              onChanged={loadMeta}
+            />
+          ) : (
+            <>
+              <div className="mb-5 flex items-baseline justify-between">
+                <div>
+                  <h2 className="text-xl font-bold text-white">
+                    {activeView === 'favorites'
+                      ? 'Juegos Favoritos'
+                      : currentLibrary
+                      ? currentLibrary.name
+                      : 'Biblioteca de Juegos'}
+                  </h2>
+                  {currentLibrary && (
+                    <p className="text-xs text-slate-400 font-mono mt-0.5">{currentLibrary.path}</p>
+                  )}
+                </div>
+                <span className="text-xs text-slate-400">{games.length} elementos</span>
+              </div>
+
+              {loading ? (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  {Array.from({ length: 6 }).map((_, i) => (
+                    <div
+                      key={i}
+                      className="aspect-[3/4] rounded-xl bg-jf-card/60 animate-pulse border border-jf-border"
+                    />
+                  ))}
+                </div>
+              ) : games.length === 0 ? (
+                <div className="my-12 p-10 rounded-2xl border border-dashed border-jf-border bg-jf-surface/50 text-center max-w-lg mx-auto space-y-4">
+                  <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-jf-cyan/20 to-jf-purple/20 border border-jf-border flex items-center justify-center mx-auto">
+                    <Gamepad2 className="w-8 h-8 text-jf-cyan" />
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-semibold text-white">
+                      {libraries.length === 0
+                        ? '¡Bienvenido a GameFin!'
+                        : 'No se encontraron juegos'}
+                    </h3>
+                    <p className="text-sm text-slate-400 mt-1">
+                      {libraries.length === 0
+                        ? 'Agregá la carpeta de tu disco donde guardás tus juegos (instaladores, portables, ISOs, DLCs o ROMs) para empezar.'
+                        : 'Probá limpiando los filtros o re-escaneando tus bibliotecas.'}
+                    </p>
+                  </div>
+                  {libraries.length === 0 && (
+                    <button
+                      onClick={() => setShowLibraryModal(true)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition"
+                    >
+                      <FolderPlus className="w-4 h-4" />
+                      Agregar primera biblioteca
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                  {games.map((g) => (
+                    <GameCard
+                      key={g.id}
+                      game={g}
+                      onClick={() => setSelectedGameId(g.id)}
+                      onToggleFavorite={handleToggleFavorite}
+                    />
+                  ))}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </main>
+
+      {selectedGameId && (
+        <GameDetailModal
+          gameId={selectedGameId}
+          onClose={() => setSelectedGameId(null)}
+          onUpdated={() => {
+            loadMeta();
+            loadGames();
+          }}
+        />
+      )}
+
+      {showLibraryModal && (
+        <LibraryModal
+          libraries={libraries}
+          onClose={() => setShowLibraryModal(false)}
+          onChanged={() => {
+            loadMeta();
+            loadGames();
+          }}
+        />
+      )}
+
+      {showSettingsModal && (
+        <SettingsModal
+          onClose={() => setShowSettingsModal(false)}
+          onSaved={(newName) => setServerName(newName)}
+        />
+      )}
+    </div>
+  );
+}

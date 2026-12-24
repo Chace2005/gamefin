@@ -1,0 +1,17 @@
+services:
+  gamefin:
+    build: .
+    container_name: gamefin
+    restart: unless-stopped
+    ports:
+      - "8097:8097" # Justo al lado de Jellyfin (8096)
+    environment:
+      - PORT=8097
+      - GAMEFIN_DATA_DIR=/data
+      # Opcional: clave gratuita de https://rawg.io/apidocs para buscar carátulas
+      # - RAWG_API_KEY=tu_clave_aqui
+    volumes:
+      # Base de datos SQLite, carátulas subidas y partidas guardadas (Cloud Saves)
+      - ./data:/data
+      # Montá aquí los discos/carpetas donde tenés tus copias de seguridad de juegos (solo lectura)
+      - /ruta/a/tus/juegos:/games:ro
