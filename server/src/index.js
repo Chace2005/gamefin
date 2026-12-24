@@ -1,3 +1,4 @@
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import cors from '@fastify/cors';
@@ -108,6 +109,47 @@ app.get('/api/update/check', async (_req, reply) => {
   } catch (err) {
     return reply.code(502).send({ error: err.message });
   }
+});
+
+// Wake-on-LAN: sends a 102-byte UDP Magic Packet on the home LAN to wake up the Gaming PC
+app.post('/api/wol', async (req, reply) => {
+  const body = req.body || {};
+  const macRaw = String(body.mac || getSetting('wol_mac', '')).trim();
+  const cleanHex = macRaw.replace(/[^0-9a-fA-F]/g, '');
+  if (cleanHex.length !== 12) {
+    return reply.code(400).send({
+      error: 'Dirección MAC inválida. Usá el formato AA:BB:CC:DD:EE:FF.',
+    });
+  }
+  if (body.mac) setSetting('wol_mac', macRaw);
+
+  const macBytes = Buffer.from(cleanHex, 'hex');
+  const magicPacket = Buffer.alloc(6 + 16 * 6, 0xff);
+  for (let i = 0; i < 16; i += 1) {
+    macBytes.copy(magicPacket, 6 + i * 6);
+  }
+
+  const broadcast = String(body.broadcast || '255.255.255.255');
+  const port = Number(body.port || 9);
+
+  await new Promise((resolve, reject) => {
+    const sock = dgram.createSocket('udp4');
+    sock.bind(0, () => {
+      try {
+        sock.setBroadcast(true);
+        sock.send(magicPacket, port, broadcast, (err) => {
+          sock.close();
+          if (err) reject(err);
+          else resolve();
+        });
+      } catch (err) {
+        sock.close();
+        reject(err);
+      }
+    });
+  });
+
+  return { ok: true, mac: macRaw, broadcast, port };
 });
 
 app.get('/api/system/status', async () => {

@@ -10,7 +10,8 @@ import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
 import {
   getStreamingStatus,
   installStreamingTool,
-  launchMoonlight,
+  launchMoonlightAuto,
+  loadStreamingConfig,
   saveStreamingConfig,
   syncGamesToSunshine,
 } from '../client/streaming.mjs';
@@ -831,7 +832,7 @@ const HTML_UI = `<!doctype html>
   <div id="streamModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
     <div class="modal">
       <div class="modal-header">
-        <h2>📡 Remote Play en Red Local (Sunshine + Moonlight)</h2>
+        <h2>📡 Remote Play — LAN + Tailscale (Sunshine / Moonlight)</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
@@ -839,10 +840,11 @@ const HTML_UI = `<!doctype html>
           Detectando Moonlight y Sunshine...
         </div>
 
+        <strong style="font-size:12px;color:var(--hyb-cyan);text-transform:uppercase;letter-spacing:0.04em">🏠 Perfil Red Local (LAN en casa)</strong>
         <div class="field-row">
-          <input id="streamHostIp" type="text" placeholder="IP de tu PC Gamer (Host Sunshine), ej: 192.168.1.20" />
+          <input id="streamHostIp" type="text" placeholder="IP LAN de tu PC Gamer (ej: 192.168.1.20)" />
           <select id="streamRes" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
-            <option value="720p">720p (1280×720 — Bajo consumo)</option>
+            <option value="720p">720p (1280×720)</option>
             <option value="800p" selected>800p (1280×800 — Lenovo 16:10)</option>
             <option value="1080p">1080p (1920×1080)</option>
             <option value="1440p">1440p (2560×1440)</option>
@@ -857,6 +859,35 @@ const HTML_UI = `<!doctype html>
             <option value="40000">40 Mbps</option>
             <option value="80000">80 Mbps (LAN)</option>
           </select>
+        </div>
+
+        <strong style="font-size:12px;color:#34d399;text-transform:uppercase;letter-spacing:0.04em">🌍 Perfil Remoto a Distancia (Tailscale — Auto-Switch)</strong>
+        <div class="field-row">
+          <input id="streamTailscaleIp" type="text" placeholder="IP Tailscale de tu PC Gamer (ej: 100.64.x.y)" />
+          <select id="streamRemoteRes" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="720p" selected>720p (Óptimo Internet)</option>
+            <option value="800p">800p (Lenovo 16:10)</option>
+            <option value="1080p">1080p (Alta subida)</option>
+          </select>
+          <select id="streamRemoteBitrate" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="8000">8 Mbps (4G/Wi-Fi lento)</option>
+            <option value="10000" selected>10 Mbps (Recomendado)</option>
+            <option value="15000">15 Mbps (Fibra)</option>
+            <option value="20000">20 Mbps (Fibra alta)</option>
+          </select>
+          <select id="streamRemoteCodec" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
+            <option value="hevc" selected>HEVC / H.265 (Ahorra 40%)</option>
+            <option value="av1">AV1 (RTX 40 / RX 7000+)</option>
+            <option value="h264">H.264 (Compatibilidad)</option>
+          </select>
+        </div>
+        <div style="font-size:12px;color:var(--hyb-muted)">
+          Si estás en casa usa LAN (alta calidad). Si salís fuera, cambia solo a Tailscale con compresión HEVC/AV1 y audio estéreo.
+        </div>
+
+        <div class="field-row">
+          <input id="streamWolMac" type="text" placeholder="MAC de la PC Gamer para encenderla a distancia (ej: AA:BB:CC:DD:EE:FF)" />
+          <button class="action-btn sec" onclick="wakeHostPc()">⚡ Encender PC (Wake-on-LAN)</button>
         </div>
 
         <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
@@ -1152,7 +1183,8 @@ const HTML_UI = `<!doctype html>
         : 'Instalar por LAN';
       document.getElementById('uninstallHint').style.display = activeInstalled ? 'inline-flex' : 'none';
       document.getElementById('depsHint').style.display = activeInstalled ? 'inline-flex' : 'none';
-      document.getElementById('streamHint').style.display = state.streaming?.config?.hostIp ? 'inline-flex' : 'none';
+      document.getElementById('streamHint').style.display =
+        (state.streaming?.config?.hostIp || state.streaming?.config?.tailscaleIp) ? 'inline-flex' : 'none';
 
       const bgCover = coverUrlOf(active);
       document.getElementById('ambientBg').style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
@@ -1356,6 +1388,11 @@ const HTML_UI = `<!doctype html>
         document.getElementById('streamFps').value = String(cfg.fps || '60');
         document.getElementById('streamBitrate').value = String(cfg.bitrateKbps || '25000');
         document.getElementById('streamAutoRes').checked = cfg.autoMatchResolution !== false;
+        document.getElementById('streamTailscaleIp').value = cfg.tailscaleIp || '';
+        document.getElementById('streamRemoteRes').value = String(cfg.remoteResolution || '720p');
+        document.getElementById('streamRemoteBitrate').value = String(cfg.remoteBitrateKbps || '10000');
+        document.getElementById('streamRemoteCodec').value = String(cfg.remoteCodec || 'hevc');
+        document.getElementById('streamWolMac').value = cfg.wolMac || '';
         const ml = state.streaming.moonlight;
         const sun = state.streaming.sunshine;
         document.getElementById('streamStatusBox').innerHTML =
@@ -1383,10 +1420,32 @@ const HTML_UI = `<!doctype html>
           fps: document.getElementById('streamFps').value,
           bitrateKbps: Number(document.getElementById('streamBitrate').value),
           autoMatchResolution: document.getElementById('streamAutoRes').checked,
+          tailscaleIp: document.getElementById('streamTailscaleIp').value.trim(),
+          remoteResolution: document.getElementById('streamRemoteRes').value,
+          remoteBitrateKbps: Number(document.getElementById('streamRemoteBitrate').value),
+          remoteCodec: document.getElementById('streamRemoteCodec').value,
+          wolMac: document.getElementById('streamWolMac').value.trim(),
         }),
       });
       await loadStreamingStatus();
-      document.getElementById('streamNotice').textContent = '✓ Configuración de streaming guardada. Ahora podés pulsar [L] en cualquier juego.';
+      document.getElementById('streamNotice').textContent =
+        '✓ Guardado (LAN + Tailscale Auto-Switch + WoL). Pulsá [L] en cualquier juego.';
+    }
+
+    async function wakeHostPc() {
+      const mac = document.getElementById('streamWolMac').value.trim();
+      document.getElementById('streamNotice').textContent = '⚡ Enviando Magic Packet (Wake-on-LAN) a tu PC...';
+      const res = await api('/launcher/api/streaming/wol', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mac }),
+      });
+      if (res.error) {
+        document.getElementById('streamNotice').textContent = '✖ ' + res.error;
+      } else {
+        document.getElementById('streamNotice').textContent =
+          '⚡ ' + (res.message || 'Paquete Wake-on-LAN enviado. Esperá 15-20s a que encienda la PC.');
+      }
     }
 
     async function runStreamAction(action, appName = 'Desktop') {
@@ -1400,8 +1459,11 @@ const HTML_UI = `<!doctype html>
         return;
       }
       state.activeTask = res.task;
+      const modeTag = res.route?.mode === 'tailscale' ? '🌍 Tailscale' : '🏠 LAN';
       document.getElementById('taskTitle').textContent =
-        action === 'pair' ? '🔗 Emparejando Moonlight con PC (PIN)' : '📡 Transmitiendo vía Moonlight — ' + appName;
+        action === 'pair'
+          ? '🔗 Emparejando Moonlight (' + modeTag + ')'
+          : '📡 Transmitiendo (' + modeTag + ') — ' + appName;
       openModal('taskModal');
       pollTask();
     }
@@ -1602,9 +1664,57 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/streaming/stream' && req.method === 'POST') {
       const body = await readBody(req);
-      const { child, command } = launchMoonlight(body.action || 'stream', body.appName || 'Desktop');
-      const task = attachChildTask('stream', body.appName || 'Desktop', child, `▶ ${command}`);
-      return json({ task });
+      const { child, command, route } = await launchMoonlightAuto(body.action || 'stream', body.appName || 'Desktop');
+      const modeLabel = route.mode === 'tailscale' ? '🌍 Tailscale (Remoto HEVC/AV1)' : '🏠 Red Local (LAN)';
+      const task = attachChildTask(
+        'stream',
+        body.appName || 'Desktop',
+        child,
+        `[${modeLabel} -> ${route.targetIp}]\n▶ ${command}`
+      );
+      return json({ task, route: { mode: route.mode, targetIp: route.targetIp } });
+    }
+    if (url.pathname === '/launcher/api/streaming/wol' && req.method === 'POST') {
+      const body = await readBody(req);
+      const streamCfg = loadStreamingConfig();
+      const mac = String(body.mac || streamCfg.wolMac || '').trim();
+      if (!mac) {
+        return json({ error: 'Ingresá la dirección MAC de tu PC Gamer (ej: AA:BB:CC:DD:EE:FF).' }, 400);
+      }
+      saveStreamingConfig({ wolMac: mac });
+
+      const cfg = readJson(CONFIG_PATH, {});
+      if (cfg.server) {
+        const r = await fetch(`${cfg.server}/api/wol`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mac }),
+        });
+        const data = await r.json();
+        return json(data, r.status);
+      }
+
+      // Fallback: local UDP Magic Packet when no GameFin server is connected
+      const cleanHex = mac.replace(/[:-]/g, '');
+      if (!/^[0-9a-fA-F]{12}$/.test(cleanHex)) {
+        return json({ error: 'MAC inválida. Usá formato AA:BB:CC:DD:EE:FF.' }, 400);
+      }
+      const macBytes = Buffer.from(cleanHex, 'hex');
+      const packet = Buffer.alloc(6 + 16 * 6);
+      packet.fill(0xff, 0, 6);
+      for (let i = 0; i < 16; i += 1) macBytes.copy(packet, 6 + i * 6);
+      await new Promise((resolve, reject) => {
+        const sock = dgram.createSocket('udp4');
+        sock.bind(0, () => {
+          sock.setBroadcast(true);
+          sock.send(packet, 9, '255.255.255.255', (err) => {
+            try { sock.close(); } catch {}
+            if (err) reject(err);
+            else resolve();
+          });
+        });
+      });
+      return json({ ok: true, mac: mac.toUpperCase(), message: `Magic Packet local enviado a ${mac.toUpperCase()}.` });
     }
     if (url.pathname === '/launcher/api/streaming/install' && req.method === 'POST') {
       const body = await readBody(req);

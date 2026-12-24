@@ -1,28 +1,39 @@
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 export const STREAMING_CONFIG_PATH = path.join(STATE_DIR, 'streaming.json');
 
+const DEFAULT_STREAMING_CONFIG = {
+  hostIp: '',
+  resolution: '800p',
+  fps: '60',
+  bitrateKbps: 25000,
+  codec: 'auto', // auto | hevc | av1 | h264
+  fullscreen: true,
+  autoMatchResolution: true,
+  // Remote (Tailscale / WAN) optimized profile
+  tailscaleIp: '',
+  remoteResolution: '720p',
+  remoteFps: '60',
+  remoteBitrateKbps: 10000,
+  remoteCodec: 'hevc', // hevc | av1 | h264
+  wolMac: '',
+};
+
 export function loadStreamingConfig() {
   try {
     if (fs.existsSync(STREAMING_CONFIG_PATH)) {
-      return JSON.parse(fs.readFileSync(STREAMING_CONFIG_PATH, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(STREAMING_CONFIG_PATH, 'utf8'));
+      return { ...DEFAULT_STREAMING_CONFIG, ...parsed };
     }
   } catch {
     // ignore
   }
-  return {
-    hostIp: '',
-    resolution: '800p',
-    fps: '60',
-    bitrateKbps: 25000,
-    codec: 'auto', // auto | hevc | av1 | h264
-    fullscreen: true,
-    autoMatchResolution: true,
-  };
+  return { ...DEFAULT_STREAMING_CONFIG };
 }
 
 export function saveStreamingConfig(cfg) {
@@ -204,6 +215,94 @@ const RESOLUTION_MAP = {
 };
 
 /**
+ * Probes Sunshine TCP ports (47989 / 47984) on a host IP with a short timeout
+ * to detect whether the PC is reachable over local LAN before falling back to Tailscale.
+ */
+export function isHostReachable(ip, ports = [47989, 47984], timeoutMs = 350) {
+  const cleanIp = String(ip || '').trim();
+  if (!cleanIp) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    let settled = false;
+    let remaining = ports.length;
+    const sockets = [];
+    const finish = (ok) => {
+      if (settled) return;
+      settled = true;
+      for (const s of sockets) {
+        try { s.destroy(); } catch {}
+      }
+      resolve(ok);
+    };
+    for (const port of ports) {
+      const sock = new net.Socket();
+      sockets.push(sock);
+      sock.setTimeout(timeoutMs);
+      sock.once('connect', () => finish(true));
+      const onFail = () => {
+        try { sock.destroy(); } catch {}
+        remaining -= 1;
+        if (remaining <= 0) finish(false);
+      };
+      sock.once('timeout', onFail);
+      sock.once('error', onFail);
+      try {
+        sock.connect(port, cleanIp);
+      } catch {
+        onFail();
+      }
+    }
+  });
+}
+
+/**
+ * Resolves the optimal streaming route:
+ * - If LAN hostIp responds on Sunshine ports -> uses LAN profile (high bitrate).
+ * - Else if tailscaleIp is configured -> switches automatically to Tailscale IP with
+ *   bandwidth-optimized Remote profile (720p/HEVC/AV1, lower bitrate, stereo audio).
+ */
+export async function resolveBestStreamingRoute(cfg = loadStreamingConfig(), probeFn = isHostReachable) {
+  const hostIp = String(cfg.hostIp || '').trim();
+  const tailscaleIp = String(cfg.tailscaleIp || '').trim();
+
+  if (hostIp) {
+    const lanReachable = await probeFn(hostIp);
+    if (lanReachable) {
+      return {
+        mode: 'lan',
+        targetIp: hostIp,
+        effectiveCfg: { ...cfg, hostIp, stereoOnly: false },
+      };
+    }
+  }
+
+  if (tailscaleIp) {
+    return {
+      mode: 'tailscale',
+      targetIp: tailscaleIp,
+      effectiveCfg: {
+        ...cfg,
+        hostIp: tailscaleIp,
+        resolution: cfg.remoteResolution || '720p',
+        fps: cfg.remoteFps || '60',
+        bitrateKbps: Number(cfg.remoteBitrateKbps) || 10000,
+        codec: cfg.remoteCodec || 'hevc',
+        stereoOnly: true,
+      },
+    };
+  }
+
+  if (hostIp) {
+    return {
+      mode: 'lan',
+      targetIp: hostIp,
+      effectiveCfg: { ...cfg, hostIp, stereoOnly: false },
+    };
+  }
+
+  throw new Error('Configurá primero la IP LAN o IP Tailscale (100.x.y.z) de tu PC Host (Sunshine).');
+}
+
+/**
  * Builds the Moonlight CLI arguments for streaming a game or Desktop from a Sunshine host
  */
 export function buildMoonlightStreamArgs(appName, cfg = loadStreamingConfig()) {
@@ -215,6 +314,7 @@ export function buildMoonlightStreamArgs(appName, cfg = loadStreamingConfig()) {
   if (cfg.fps) args.push('--fps', String(cfg.fps));
   if (cfg.bitrateKbps) args.push('--bitrate', String(cfg.bitrateKbps));
   if (cfg.codec && cfg.codec !== 'auto') args.push('--video-codec', String(cfg.codec));
+  if (cfg.stereoOnly) args.push('--audio-config', 'stereo');
   if (cfg.fullscreen !== false) args.push('--fullscreen');
   args.push('stream', cfg.hostIp, appName);
   return args;
@@ -233,7 +333,7 @@ export function launchMoonlight(action, appName = 'Desktop', cfg = loadStreaming
     );
   }
   if (!cfg.hostIp) {
-    throw new Error('Configurá primero la IP de tu PC Host (Sunshine), ej: 192.168.1.20');
+    throw new Error('Configurá primero la IP LAN o Tailscale de tu PC Host (Sunshine), ej: 192.168.1.20');
   }
 
   const cliArgs =
@@ -245,6 +345,15 @@ export function launchMoonlight(action, appName = 'Desktop', cfg = loadStreaming
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   return { child, command: `${ml.bin} ${[...ml.prefixArgs, ...cliArgs].join(' ')}` };
+}
+
+/**
+ * Async version that auto-switches between LAN and Tailscale remote profile before launching Moonlight
+ */
+export async function launchMoonlightAuto(action, appName = 'Desktop', cfg = loadStreamingConfig()) {
+  const route = await resolveBestStreamingRoute(cfg);
+  const { child, command } = launchMoonlight(action, appName, route.effectiveCfg);
+  return { child, command, route };
 }
 
 /**

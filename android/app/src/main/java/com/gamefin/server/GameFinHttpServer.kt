@@ -42,7 +42,10 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.URL
 import java.net.URLEncoder
 import java.security.DigestInputStream
@@ -152,6 +155,46 @@ class GameFinHttpServer(
                         call.respondJson(GitHubUpdater.checkUpdate(repo).toJson())
                     } catch (e: Exception) {
                         call.respondJson(JSONObject().put("error", e.message ?: "Error consultando GitHub"), HttpStatusCode.BadGateway)
+                    }
+                }
+
+                // Wake-on-LAN: sends 102-byte UDP Magic Packet on home LAN from the tablet to wake up Gaming PC
+                post("/api/wol") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val macRaw = body.optString("mac", db.getSetting("wol_mac", "")).trim()
+                    val hex = macRaw.replace(Regex("[^0-9a-fA-F]"), "")
+                    if (hex.length != 12) {
+                        call.respondJson(
+                            JSONObject().put("error", "Dirección MAC inválida. Usá el formato AA:BB:CC:DD:EE:FF."),
+                            HttpStatusCode.BadRequest
+                        )
+                        return@post
+                    }
+                    if (body.has("mac") && macRaw.isNotEmpty()) db.setSetting("wol_mac", macRaw)
+
+                    val macBytes = ByteArray(6) { idx -> hex.substring(idx * 2, idx * 2 + 2).toInt(16).toByte() }
+                    val packetBytes = ByteArray(6 + 16 * 6) { i ->
+                        if (i < 6) 0xFF.toByte() else macBytes[(i - 6) % 6]
+                    }
+                    val broadcast = body.optString("broadcast", "255.255.255.255").ifBlank { "255.255.255.255" }
+                    val wolPort = body.optInt("port", 9)
+
+                    try {
+                        DatagramSocket().use { sock ->
+                            sock.broadcast = true
+                            val pkt = DatagramPacket(packetBytes, packetBytes.size, InetAddress.getByName(broadcast), wolPort)
+                            sock.send(pkt)
+                        }
+                        call.respondJson(
+                            JSONObject().apply {
+                                put("ok", true)
+                                put("mac", macRaw)
+                                put("broadcast", broadcast)
+                                put("port", wolPort)
+                            }
+                        )
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", "Error enviando WoL: ${e.message}"), HttpStatusCode.InternalServerError)
                     }
                 }
 
