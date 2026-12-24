@@ -40,6 +40,19 @@ docker compose up -d --build
 
 Luego en la web de GameFin agregá `/games` como biblioteca.
 
+## Instalación en Tablet Android (APK nativo)
+
+Si tenés tu servidor (junto con Jellyfin y tu disco externo USB) en una **tablet Android**:
+
+1. Descargá el APK `GameFin-Server-APK` desde la pestaña **Actions** (o **Releases**) de este repositorio en GitHub e instalalo en la tablet.
+2. Abrí **GameFin Server** en la tablet:
+   - Tocá **Conceder acceso a archivos** (para leer el disco externo USB).
+   - Tocá **Iniciar Servidor** (corre en segundo plano con notificación fija).
+3. En la pantalla de la tablet vas a ver:
+   - La URL local (ej. `http://192.168.1.50:8097`).
+   - La ruta exacta de tu disco externo USB (ej. `/storage/1A2B-3C4D`).
+4. **Desde tu PC** abrí esa URL en el navegador, entrá a **Bibliotecas** y pegá la ruta del disco externo (ej. `/storage/1A2B-3C4D/Juegos`). ¡Listo!
+
 ---
 
 ## Cliente de escritorio (Instalación 1-clic + Modo `play` estilo Steam Cloud)
