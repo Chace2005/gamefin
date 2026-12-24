@@ -622,10 +622,30 @@ async function cmdPlay() {
     await pullSave(gameId, saveDir, { silentIfEmpty: true });
   }
 
-  // 2. Launch game (or emulator with ROM) and wait until exit
+  // 2. Launch game (or emulator with ROM; on Linux/Bazzite wrap .exe with umu-run/wine)
   console.log('\n[2/3] Iniciando juego... (cuando cierres el juego se subirá tu progreso)\n');
   const startTime = Date.now();
-  const res = spawnSync(exePath, launchArgs, {
+  let spawnBin = exePath;
+  let spawnArgs = launchArgs;
+
+  if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.exe') {
+    const hasCmd = (c) => spawnSync('which', [c], { stdio: 'ignore' }).status === 0;
+    const customRunner = process.env.GAMEFIN_WINE_RUNNER || '';
+    if (customRunner) {
+      spawnBin = customRunner;
+      spawnArgs = [exePath, ...launchArgs];
+    } else if (hasCmd('umu-run')) {
+      console.log('🐧 Bazzite/Linux detectado: lanzando .exe con umu-run (Proton)...');
+      spawnBin = 'umu-run';
+      spawnArgs = [exePath, ...launchArgs];
+    } else if (hasCmd('wine')) {
+      console.log('🐧 Linux detectado: lanzando .exe con wine...');
+      spawnBin = 'wine';
+      spawnArgs = [exePath, ...launchArgs];
+    }
+  }
+
+  const res = spawnSync(spawnBin, spawnArgs, {
     cwd: path.dirname(exePath),
     stdio: 'inherit',
     shell: process.platform === 'win32' && path.extname(exePath).toLowerCase() === '.bat',

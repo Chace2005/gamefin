@@ -53,6 +53,14 @@ Si tenés tu servidor (junto con Jellyfin y tu disco externo USB) en una **table
    - La ruta exacta de tu disco externo USB (ej. `/storage/1A2B-3C4D`).
 4. **Desde tu PC** abrí esa URL en el navegador, entrá a **Bibliotecas** y pegá la ruta del disco externo (ej. `/storage/1A2B-3C4D/Juegos`). ¡Listo!
 
+## Lanzador Gráfico estilo Switch 2 en Bazzite / Linux (AppImage)
+
+En **Bazzite** (o SteamOS / cualquier Linux x86_64):
+
+1. Descargá **`GameFin-Duo-x86_64.AppImage`** desde la sección **Releases** de GitHub.
+2. En Bazzite, abrilo con **Gear Lever** (o dale permisos con `chmod +x GameFin-Duo-x86_64.AppImage`) y opcionalmente agregalo como **Juego que no es de Steam** para usarlo en **Modo Juego** con mando.
+3. Incluye Node.js 22 embebido, interfaz estilo **Nintendo Switch 2 (Hooandee Duo)** con modo claro/oscuro, navegación por mando y soporte automático de **`umu-run` (Proton)** / `wine` para lanzar juegos portables `.exe` sincronizando tus partidas con Google Drive y tu tablet.
+
 ---
 
 ## Cliente de escritorio (Instalación 1-clic + Modo `play` estilo Steam Cloud)

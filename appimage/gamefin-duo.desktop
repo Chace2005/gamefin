@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=GameFin Duo
+GenericName=Game Server Launcher
+Comment=Lanzador de juegos estilo Switch 2 con Cloud Saves y Red Local (Bazzite / Linux)
+Exec=AppRun
+Icon=gamefin-duo
+Categories=Game;
+Terminal=false
+StartupWMClass=gamefin-duo

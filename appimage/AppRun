@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(dirname "$(readlink -f "${0}")")"
+NODE_BIN="$HERE/usr/bin/node"
+LAUNCHER_JS="$HERE/usr/share/gamefin/launcher/gamefin-launcher.mjs"
+PORT="${GAMEFIN_LAUNCHER_PORT:-8099}"
+URL="http://127.0.0.1:${PORT}"
+
+# Start bundled GameFin Duo backend
+GAMEFIN_NO_BROWSER=1 GAMEFIN_LAUNCHER_PORT="$PORT" "$NODE_BIN" "$LAUNCHER_JS" &
+SERVER_PID=$!
+
+cleanup() {
+  kill "$SERVER_PID" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+# Wait until launcher HTTP server is ready
+for _ in $(seq 1 40); do
+  if curl -sf "${URL}/launcher/api/state" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 0.15
+done
+
+# Extra flags for Steam Gaming Mode (Gamescope / Bazzite)
+EXTRA_FLAGS=()
+if [ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] || [ -n "${SteamDeck:-}" ]; then
+  EXTRA_FLAGS+=(--start-fullscreen --kiosk)
+fi
+
+# Prefer frameless --app mode on Chromium-based browsers (native or Flatpak on Bazzite)
+if command -v chromium >/dev/null 2>&1; then
+  chromium --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v google-chrome >/dev/null 2>&1; then
+  google-chrome --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v brave-browser >/dev/null 2>&1; then
+  brave-browser --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v flatpak >/dev/null 2>&1 && flatpak info org.chromium.Chromium >/dev/null 2>&1; then
+  flatpak run org.chromium.Chromium --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v flatpak >/dev/null 2>&1 && flatpak info com.google.Chrome >/dev/null 2>&1; then
+  flatpak run com.google.Chrome --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v flatpak >/dev/null 2>&1 && flatpak info com.brave.Browser >/dev/null 2>&1; then
+  flatpak run com.brave.Browser --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v flatpak >/dev/null 2>&1 && flatpak info com.microsoft.Edge >/dev/null 2>&1; then
+  flatpak run com.microsoft.Edge --app="$URL" "${EXTRA_FLAGS[@]}"
+elif command -v firefox >/dev/null 2>&1; then
+  firefox --new-window "$URL"
+elif command -v flatpak >/dev/null 2>&1 && flatpak info org.mozilla.firefox >/dev/null 2>&1; then
+  flatpak run org.mozilla.firefox --new-window "$URL"
+else
+  xdg-open "$URL"
+  wait "$SERVER_PID"
+fi

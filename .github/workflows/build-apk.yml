@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build Releases (Android APK + Bazzite AppImage)
 
 on:
   push:
@@ -53,9 +53,39 @@ jobs:
           name: GameFin-Server-APK
           path: android/app/build/outputs/apk/debug/GameFin-Server.apk
 
-      - name: Publish GitHub Release (for in-app auto-updater)
+      - name: Publish APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: android/app/build/outputs/apk/debug/GameFin-Server.apk
+          generate_release_notes: true
+
+  build-appimage:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install client dependencies and build Bazzite/Linux AppImage
+        run: |
+          npm --prefix client ci --omit=dev
+          chmod +x appimage/AppRun scripts/build-appimage.sh
+          bash scripts/build-appimage.sh
+
+      - name: Upload GameFin-Duo AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameFin-Duo-AppImage-Bazzite
+          path: dist-appimage/GameFin-Duo-x86_64.AppImage
+
+      - name: Publish AppImage to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-appimage/GameFin-Duo-x86_64.AppImage
           generate_release_notes: true

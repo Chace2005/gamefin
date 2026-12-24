@@ -8,6 +8,7 @@
     "dev:server": "npm --prefix server run dev",
     "dev:web": "npm --prefix web run dev",
     "build:web": "npm --prefix web run build",
+    "build:appimage": "bash scripts/build-appimage.sh",
     "launcher": "node launcher/gamefin-launcher.mjs",
     "start": "npm --prefix server start"
   }
