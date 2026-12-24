@@ -1,5 +1,6 @@
 import {
   Check,
+  Cloud,
   Copy,
   Download,
   Edit3,
@@ -51,6 +52,7 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
   const [form, setForm] = useState({});
   const [savingMeta, setSavingMeta] = useState(false);
   const [rawgQuery, setRawgQuery] = useState('');
+  const [metadataProvider, setMetadataProvider] = useState('steam');
   const [rawgResults, setRawgResults] = useState([]);
   const [searchingRawg, setSearchingRawg] = useState(false);
 
@@ -170,7 +172,7 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
     setSearchingRawg(true);
     setError('');
     try {
-      const res = await api.searchMetadata(rawgQuery);
+      const res = await api.searchMetadata(rawgQuery, metadataProvider);
       setRawgResults(res.results || []);
     } catch (err) {
       setError(err.message);
@@ -522,6 +524,19 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                               <span className="text-[11px] px-2 py-0.5 rounded bg-jf-bg text-emerald-300 border border-emerald-500/20">
                                 {s.device_name}
                               </span>
+                              {s.drive_file_id ? (
+                                <span
+                                  className="inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-500/30"
+                                  title="Respaldado en Google Drive y Disco Local (restaura desde Drive por defecto)"
+                                >
+                                  <Cloud className="w-3 h-3" />
+                                  Drive + Local
+                                </span>
+                              ) : (
+                                <span className="text-[11px] px-2 py-0.5 rounded bg-jf-bg text-slate-400">
+                                  Solo local
+                                </span>
+                              )}
                               <span className="text-xs text-slate-400">{formatDate(s.created_at)}</span>
                             </div>
                             <p className="text-xs text-slate-300 mt-1">
@@ -555,18 +570,26 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
               {/* EDIT METADATA TAB */}
               {tab === 'edit' && (
                 <div className="space-y-5">
-                  {/* Optional RAWG lookup */}
+                  {/* Steam / RAWG lookup */}
                   <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
                     <h3 className="text-sm font-semibold text-white">
-                      Autocompletar metadatos y carátula (RAWG)
+                      Descargar carátula y metadatos (Steam / RAWG)
                     </h3>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
+                      <select
+                        value={metadataProvider}
+                        onChange={(e) => setMetadataProvider(e.target.value)}
+                        className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                      >
+                        <option value="steam">Steam (Carátulas HD)</option>
+                        <option value="rawg">RAWG</option>
+                      </select>
                       <input
                         type="text"
                         value={rawgQuery}
                         onChange={(e) => setRawgQuery(e.target.value)}
-                        placeholder="Buscar título en RAWG..."
-                        className="flex-1 px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white focus:outline-none focus:border-jf-cyan"
+                        placeholder="Buscar título en Steam..."
+                        className="flex-1 min-w-[180px] px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white focus:outline-none focus:border-jf-cyan"
                       />
                       <button
                         type="button"
@@ -581,9 +604,9 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
 
                     {rawgResults.length > 0 && (
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                        {rawgResults.map((r) => (
+                        {rawgResults.map((r, idx) => (
                           <button
-                            key={r.rawg_id}
+                            key={r.steam_appid || r.rawg_id || idx}
                             type="button"
                             onClick={() => {
                               setForm((prev) => ({
@@ -591,25 +614,31 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                                 title: r.title || prev.title,
                                 release_year: r.release_year || prev.release_year,
                                 genres: r.genres || prev.genres,
+                                description: r.description || prev.description,
                                 cover_url: r.cover_url || prev.cover_url,
                                 backdrop_url: r.backdrop_url || prev.backdrop_url,
                               }));
                               setRawgResults([]);
-                              setNotice('Datos cargados en el formulario. Pulsá "Guardar cambios".');
+                              setNotice('Carátula y datos cargados. Pulsá "Guardar cambios".');
                             }}
                             className="flex items-center gap-3 p-2 rounded-lg bg-jf-bg hover:bg-jf-border/60 text-left border border-jf-border transition"
                           >
-                            {r.cover_url && (
+                            {(r.cover_url || r.header_url) && (
                               <img
-                                src={r.cover_url}
+                                src={r.cover_url || r.header_url}
+                                onError={(e) => {
+                                  if (r.header_url && e.currentTarget.src !== r.header_url) {
+                                    e.currentTarget.src = r.header_url;
+                                  }
+                                }}
                                 alt=""
-                                className="w-12 h-12 rounded object-cover shrink-0"
+                                className="w-11 h-14 rounded object-cover shrink-0 bg-jf-card"
                               />
                             )}
                             <div className="min-w-0">
                               <p className="text-sm font-medium text-white truncate">{r.title}</p>
                               <p className="text-xs text-slate-400 truncate">
-                                {r.release_year || '—'} • {r.genres || 'Juego'}
+                                {r.release_year || '—'} • {r.genres || 'Steam'}
                               </p>
                             </div>
                           </button>

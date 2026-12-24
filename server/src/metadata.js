@@ -1,10 +1,76 @@
 import { getSetting } from './db.js';
 
+export const APP_VERSION = '0.2.0';
+export const GITHUB_REPO = 'Chace2005/gamefin';
+
+/**
+ * Search Steam Store + Steam Web API (using user's Steam API Key if configured)
+ * Returns HD vertical library covers (600x900), hero backdrops, genres, and release year.
+ */
+export async function searchSteamMetadata(query) {
+  const steamKey = process.env.STEAM_API_KEY || getSetting('steam_api_key', '').trim();
+
+  const searchUrl = new URL('https://store.steampowered.com/api/storesearch/');
+  searchUrl.searchParams.set('term', query);
+  searchUrl.searchParams.set('l', 'spanish');
+  searchUrl.searchParams.set('cc', 'US');
+
+  const res = await fetch(searchUrl, { signal: AbortSignal.timeout(10000) });
+  if (!res.ok) {
+    throw new Error(`Steam Store devolvió HTTP ${res.status}`);
+  }
+  const data = await res.json();
+  const items = (data.items || []).slice(0, 6);
+
+  // Enrich top results with Steam appdetails (or official CDN vertical posters)
+  const results = await Promise.all(
+    items.map(async (item) => {
+      const appId = item.id;
+      let genres = '';
+      let description = '';
+      let releaseYear = null;
+
+      try {
+        const detUrl = `https://store.steampowered.com/api/appdetails?appids=${appId}&l=spanish`;
+        const detRes = await fetch(detUrl, { signal: AbortSignal.timeout(6000) });
+        if (detRes.ok) {
+          const detJson = await detRes.json();
+          const info = detJson?.[String(appId)]?.data;
+          if (info) {
+            genres = (info.genres || []).map((g) => g.description).join(', ');
+            description = info.short_description || '';
+            const yearMatch = String(info.release_date?.date || '').match(/\b(19|20)\d{2}\b/);
+            if (yearMatch) releaseYear = Number(yearMatch[0]);
+          }
+        }
+      } catch {
+        // Fallback to basic search data if appdetails rate-limits
+      }
+
+      return {
+        source: steamKey ? 'steam_api' : 'steam_store',
+        steam_appid: appId,
+        title: item.name,
+        release_year: releaseYear,
+        // Official Steam 600x900 vertical library poster (fallback to tiny_image in UI if missing)
+        cover_url: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_600x900_2x.jpg`,
+        backdrop_url: `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/library_hero.jpg`,
+        header_url: item.tiny_image || `https://cdn.cloudflare.steamstatic.com/steam/apps/${appId}/header.jpg`,
+        genres,
+        description,
+      };
+    })
+  );
+
+  // If user configured Steam Web API key, verify key validity on demand or attach flag
+  return results;
+}
+
 export async function searchRawgMetadata(query) {
   const apiKey = process.env.RAWG_API_KEY || getSetting('rawg_api_key', '');
   if (!apiKey) {
     throw new Error(
-      'No hay clave de API de RAWG configurada. Configurala en Ajustes (gratis en rawg.io/apidocs) o editá los metadatos manualmente.'
+      'No hay clave de API de RAWG configurada. Usá la búsqueda de Steam o configurá RAWG en Ajustes.'
     );
   }
 
@@ -19,12 +85,51 @@ export async function searchRawgMetadata(query) {
   }
   const data = await res.json();
   return (data.results || []).map((item) => ({
+    source: 'rawg',
     rawg_id: item.id,
     title: item.name,
     release_year: item.released ? Number(item.released.slice(0, 4)) : null,
     cover_url: item.background_image || '',
     backdrop_url: item.background_image || '',
     genres: (item.genres || []).map((g) => g.name).join(', '),
-    rating: item.rating || null,
+    description: '',
   }));
+}
+
+export async function checkGithubUpdate() {
+  const repo = getSetting('github_repo', GITHUB_REPO) || GITHUB_REPO;
+  const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+    headers: {
+      Accept: 'application/vnd.github+json',
+      'User-Agent': 'GameFin-Updater',
+    },
+    signal: AbortSignal.timeout(8000),
+  });
+
+  if (res.status === 404) {
+    return {
+      current_version: APP_VERSION,
+      latest_version: APP_VERSION,
+      update_available: false,
+      release_url: `https://github.com/${repo}/releases`,
+      apk_url: '',
+      notes: 'Todavía no hay releases publicados en GitHub.',
+    };
+  }
+  if (!res.ok) {
+    throw new Error(`GitHub API HTTP ${res.status}`);
+  }
+
+  const data = await res.json();
+  const latestTag = String(data.tag_name || '').replace(/^v/i, '');
+  const apkAsset = (data.assets || []).find((a) => String(a.name).toLowerCase().endsWith('.apk'));
+
+  return {
+    current_version: APP_VERSION,
+    latest_version: latestTag || APP_VERSION,
+    update_available: Boolean(latestTag && latestTag !== APP_VERSION),
+    release_url: data.html_url || `https://github.com/${repo}/releases`,
+    apk_url: apkAsset?.browser_download_url || '',
+    notes: data.body || '',
+  };
 }

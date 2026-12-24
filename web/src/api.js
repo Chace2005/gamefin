@@ -51,7 +51,10 @@ export const api = {
     fd.append('file', file);
     return request(`/api/games/${id}/cover`, { method: 'POST', body: fd });
   },
-  searchMetadata: (q) => request(`/api/metadata/search?q=${encodeURIComponent(q)}`),
+  searchMetadata: (q, provider = 'steam') =>
+    request(`/api/metadata/search?q=${encodeURIComponent(q)}&provider=${encodeURIComponent(provider)}`),
+  autoFetchCovers: () => request('/api/games/auto-covers', { method: 'POST' }),
+  checkUpdate: () => request('/api/update/check'),
 
   getAllSaves: (limit = 100) => request(`/api/saves?limit=${limit}`),
   uploadSave: (gameId, { file, slot_name, device_name, notes }) => {
@@ -66,7 +69,8 @@ export const api = {
 
   gameDownloadUrl: (gameId) => `${API_BASE}/api/games/${gameId}/download`,
   fileDownloadUrl: (fileId) => `${API_BASE}/api/files/${fileId}/download`,
-  saveDownloadUrl: (saveId) => `${API_BASE}/api/saves/${saveId}/download`,
+  saveDownloadUrl: (saveId, source = 'auto') =>
+    `${API_BASE}/api/saves/${saveId}/download${source !== 'auto' ? `?source=${source}` : ''}`,
 };
 
 export function formatBytes(bytes) {

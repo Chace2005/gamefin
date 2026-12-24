@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,6 +10,9 @@ import archiver from 'archiver';
 
 const args = process.argv.slice(2);
 const command = args[0];
+
+const DISCOVERY_PORT = 8098;
+const DISCOVERY_MAGIC = 'GAMEFIN_DISCOVER_V1';
 
 function getFlag(name, fallback = '') {
   const idx = args.indexOf(`--${name}`);
@@ -28,10 +32,67 @@ function getPositionalArg(index) {
   return val;
 }
 
-const SERVER = (getFlag('server', process.env.GAMEFIN_SERVER || 'http://localhost:8097')).replace(
-  /\/$/,
-  ''
-);
+let SERVER = (getFlag('server', process.env.GAMEFIN_SERVER || '')).replace(/\/$/, '');
+
+async function discoverLanServers(timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const found = new Map();
+    const socket = dgram.createSocket('udp4');
+
+    socket.on('error', () => {
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+      resolve([]);
+    });
+
+    socket.on('message', (msg, rinfo) => {
+      try {
+        const data = JSON.parse(msg.toString('utf8'));
+        if (data.magic === 'GAMEFIN_SERVER_V1' && data.port) {
+          const ip = rinfo.address || data.ip;
+          const url = `http://${ip}:${data.port}`;
+          found.set(url, { ...data, ip, url });
+        }
+      } catch {
+        // ignore invalid packets
+      }
+    });
+
+    socket.bind(0, () => {
+      try {
+        socket.setBroadcast(true);
+        const packet = Buffer.from(DISCOVERY_MAGIC);
+        socket.send(packet, DISCOVERY_PORT, '255.255.255.255');
+        socket.send(packet, DISCOVERY_PORT, '127.0.0.1');
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        try {
+          socket.close();
+        } catch {
+          // ignore
+        }
+        resolve(Array.from(found.values()));
+      }, timeoutMs);
+    });
+  });
+}
+
+async function ensureServer() {
+  if (SERVER) return SERVER;
+  const servers = await discoverLanServers(1200);
+  if (servers.length > 0) {
+    SERVER = servers[0].url;
+    console.log(`📡 Servidor detectado en tu red local (LAN): ${servers[0].name} -> ${SERVER}`);
+    return SERVER;
+  }
+  SERVER = 'http://localhost:8097';
+  return SERVER;
+}
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
@@ -304,8 +365,13 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
     throw new Error(data.error || `Error HTTP ${res.status}`);
   }
   console.log(
-    `✓ Partida guardada #${data.save.id} respaldada correctamente (SHA-256: ${data.save.sha256.slice(0, 12)}...).`
+    `✓ Partida guardada #${data.save.id} respaldada en disco local (SHA-256: ${data.save.sha256.slice(0, 12)}...).`
   );
+  if (data.drive_synced) {
+    console.log('☁ Copia espejo subida también a tu Google Drive.');
+  } else if (data.drive_error) {
+    console.log(`⚠ No se pudo subir a Google Drive (${data.drive_error}), pero la copia local está a salvo.`);
+  }
   return data.save;
 }
 
@@ -338,6 +404,7 @@ async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpt
   console.log(`⬇ Descargando save #${chosen.id} (${chosen.slot_name} / ${chosen.device_name})...`);
   const res = await fetch(`${SERVER}/api/saves/${chosen.id}/download`);
   if (!res.ok) throw new Error(`Error descargando save: HTTP ${res.status}`);
+  const origin = res.headers.get('x-gamefin-source') || 'local-disk';
   await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpFile));
 
   if (path.extname(tmpFile).toLowerCase() === '.zip') {
@@ -347,7 +414,11 @@ async function pullSave(gameId, resolvedTarget, { requestedId = '', silentIfEmpt
     fs.renameSync(tmpFile, path.join(resolvedTarget, chosen.file_name));
   }
 
-  console.log(`✓ Partida restaurada en: ${resolvedTarget}`);
+  console.log(
+    `✓ Partida restaurada en: ${resolvedTarget} (origen: ${
+      origin === 'google-drive' ? '☁ Google Drive' : '💾 Disco local'
+    })`
+  );
   return chosen;
 }
 
@@ -573,25 +644,44 @@ async function cmdSavePull() {
   await pullSave(gameId, resolvedTarget, { requestedId: getFlag('save-id', '') });
 }
 
+async function cmdDiscover() {
+  console.log('📡 Buscando servidores GameFin en tu red local (LAN)...');
+  const servers = await discoverLanServers(1500);
+  if (!servers.length) {
+    console.log('No se detectaron servidores GameFin en la red local.');
+    return;
+  }
+  console.log(`\nServidores encontrados (${servers.length}):\n`);
+  for (const s of servers) {
+    console.log(`  • ${s.name} (v${s.version || '?'}) -> ${s.url} [${s.platform || 'lan'}]`);
+  }
+  console.log('');
+}
+
 // Run CLI only when executed directly
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('gamefin-client.mjs')) {
   try {
     if (!command || command === 'help' || command === '--help') {
       printHelp();
-    } else if (command === 'list') {
-      await cmdList();
-    } else if (command === 'install') {
-      await cmdInstall();
-    } else if (command === 'play') {
-      await cmdPlay();
-    } else if (command === 'save-push') {
-      await cmdSavePush();
-    } else if (command === 'save-pull') {
-      await cmdSavePull();
+    } else if (command === 'discover') {
+      await cmdDiscover();
     } else {
-      console.error(`Comando desconocido: ${command}`);
-      printHelp();
-      process.exit(1);
+      await ensureServer();
+      if (command === 'list') {
+        await cmdList();
+      } else if (command === 'install') {
+        await cmdInstall();
+      } else if (command === 'play') {
+        await cmdPlay();
+      } else if (command === 'save-push') {
+        await cmdSavePush();
+      } else if (command === 'save-pull') {
+        await cmdSavePull();
+      } else {
+        console.error(`Comando desconocido: ${command}`);
+        printHelp();
+        process.exit(1);
+      }
     }
   } catch (err) {
     console.error(`✖ Error: ${err.message}`);

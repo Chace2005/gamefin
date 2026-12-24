@@ -1,11 +1,13 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import { COVERS_DIR, HOST, PORT, WEB_DIST_DIR, ensureDataDirs } from './config.js';
 import { getDb, getSetting, setSetting } from './db.js';
+import { getDriveConfig } from './driveSync.js';
+import { DISCOVERY_PORT, getLocalIpv4, startLanDiscoveryResponder } from './lanDiscovery.js';
+import { APP_VERSION, GITHUB_REPO, checkGithubUpdate } from './metadata.js';
 import downloadsRoutes from './routes/downloads.js';
 import gamesRoutes from './routes/games.js';
 import librariesRoutes from './routes/libraries.js';
@@ -31,30 +33,78 @@ await app.register(fastifyStatic, {
   decorateReply: false,
 });
 
-// Health & Settings
+function serializeSettings() {
+  const drive = getDriveConfig();
+  return {
+    server_name: getSetting('server_name', 'GameFin'),
+    version: APP_VERSION,
+    lan_ip: getLocalIpv4(),
+    port: PORT,
+    discovery_port: DISCOVERY_PORT,
+    github_repo: getSetting('github_repo', GITHUB_REPO),
+    has_steam_key: Boolean(process.env.STEAM_API_KEY || getSetting('steam_api_key', '')),
+    has_rawg_key: Boolean(process.env.RAWG_API_KEY || getSetting('rawg_api_key', '')),
+    drive_enabled: drive.enabled,
+    drive_prefer_restore: drive.preferDrive,
+    drive_bridge_url: drive.bridgeUrl,
+    has_drive_bridge_secret: Boolean(drive.bridgeSecret),
+    has_drive_oauth_token: Boolean(drive.oauthToken),
+    drive_folder_id: drive.folderId,
+  };
+}
+
+// Health, Settings & GitHub Auto-Updater
 app.get('/api/health', async () => ({
   status: 'ok',
   name: getSetting('server_name', 'GameFin'),
-  version: '0.1.0',
+  version: APP_VERSION,
+  lan_ip: getLocalIpv4(),
+  port: PORT,
 }));
 
-app.get('/api/settings', async () => ({
-  server_name: getSetting('server_name', 'GameFin'),
-  has_rawg_key: Boolean(process.env.RAWG_API_KEY || getSetting('rawg_api_key', '')),
-}));
+app.get('/api/settings', async () => serializeSettings());
 
 app.put('/api/settings', async (req) => {
-  const { server_name, rawg_api_key } = req.body || {};
-  if (typeof server_name === 'string' && server_name.trim()) {
-    setSetting('server_name', server_name.trim());
+  const body = req.body || {};
+  if (typeof body.server_name === 'string' && body.server_name.trim()) {
+    setSetting('server_name', body.server_name.trim());
   }
-  if (typeof rawg_api_key === 'string') {
-    setSetting('rawg_api_key', rawg_api_key.trim());
+  if (typeof body.github_repo === 'string' && body.github_repo.trim()) {
+    setSetting('github_repo', body.github_repo.trim());
   }
-  return {
-    server_name: getSetting('server_name', 'GameFin'),
-    has_rawg_key: Boolean(process.env.RAWG_API_KEY || getSetting('rawg_api_key', '')),
-  };
+  if (typeof body.steam_api_key === 'string') {
+    setSetting('steam_api_key', body.steam_api_key.trim());
+  }
+  if (typeof body.rawg_api_key === 'string') {
+    setSetting('rawg_api_key', body.rawg_api_key.trim());
+  }
+  if (typeof body.drive_enabled === 'boolean') {
+    setSetting('drive_enabled', body.drive_enabled ? '1' : '0');
+  }
+  if (typeof body.drive_prefer_restore === 'boolean') {
+    setSetting('drive_prefer_restore', body.drive_prefer_restore ? '1' : '0');
+  }
+  if (typeof body.drive_bridge_url === 'string') {
+    setSetting('drive_bridge_url', body.drive_bridge_url.trim());
+  }
+  if (typeof body.drive_bridge_secret === 'string' && body.drive_bridge_secret.trim()) {
+    setSetting('drive_bridge_secret', body.drive_bridge_secret.trim());
+  }
+  if (typeof body.drive_oauth_token === 'string' && body.drive_oauth_token.trim()) {
+    setSetting('drive_oauth_token', body.drive_oauth_token.trim());
+  }
+  if (typeof body.drive_folder_id === 'string') {
+    setSetting('drive_folder_id', body.drive_folder_id.trim());
+  }
+  return serializeSettings();
+});
+
+app.get('/api/update/check', async (_req, reply) => {
+  try {
+    return await checkGithubUpdate();
+  } catch (err) {
+    return reply.code(502).send({ error: err.message });
+  }
 });
 
 await app.register(librariesRoutes);
@@ -79,6 +129,7 @@ if (fs.existsSync(WEB_DIST_DIR)) {
 
 try {
   await app.listen({ port: PORT, host: HOST });
+  startLanDiscoveryResponder(app.log);
   app.log.info(`GameFin server escuchando en http://${HOST}:${PORT}`);
 } catch (err) {
   app.log.error(err);

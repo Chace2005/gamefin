@@ -13,7 +13,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     context,
     File(context.filesDir, "gamefin.db").absolutePath,
     null,
-    1
+    2
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -88,6 +88,8 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
               size_bytes INTEGER NOT NULL DEFAULT 0,
               sha256 TEXT DEFAULT '',
               notes TEXT DEFAULT '',
+              drive_file_id TEXT DEFAULT '',
+              drive_url TEXT DEFAULT '',
               created_at TEXT NOT NULL DEFAULT (datetime('now'))
             )
             """.trimIndent()
@@ -106,7 +108,10 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // Initial version 1
+        if (oldVersion < 2) {
+            runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN drive_file_id TEXT DEFAULT ''") }
+            runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN drive_url TEXT DEFAULT ''") }
+        }
     }
 
     fun getSetting(key: String, fallback: String = ""): String {
@@ -374,7 +379,9 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         storedPath: String,
         sizeBytes: Long,
         sha256: String,
-        notes: String
+        notes: String,
+        driveFileId: String = "",
+        driveUrl: String = ""
     ): JSONObject {
         val cv = ContentValues().apply {
             put("game_id", gameId)
@@ -385,6 +392,8 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             put("size_bytes", sizeBytes)
             put("sha256", sha256)
             put("notes", notes)
+            put("drive_file_id", driveFileId)
+            put("drive_url", driveUrl)
         }
         val id = writableDatabase.insertOrThrow("saves", null, cv)
         return getSave(id)!!

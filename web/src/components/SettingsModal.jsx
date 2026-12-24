@@ -1,18 +1,48 @@
-import { Settings, Terminal, X } from 'lucide-react';
+import {
+  Cloud,
+  Download,
+  ExternalLink,
+  RefreshCw,
+  Settings,
+  Sparkles,
+  Terminal,
+  Wifi,
+  X,
+} from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 
 export default function SettingsModal({ onClose, onSaved }) {
+  const [tab, setTab] = useState('general'); // 'general' | 'drive' | 'updates'
+  const [settings, setSettings] = useState(null);
   const [serverName, setServerName] = useState('GameFin');
+  const [steamKey, setSteamKey] = useState('');
   const [rawgKey, setRawgKey] = useState('');
-  const [hasRawgKey, setHasRawgKey] = useState(false);
+
+  // Google Drive settings
+  const [driveEnabled, setDriveEnabled] = useState(false);
+  const [drivePreferRestore, setDrivePreferRestore] = useState(true);
+  const [driveBridgeUrl, setDriveBridgeUrl] = useState('');
+  const [driveBridgeSecret, setDriveBridgeSecret] = useState('');
+  const [driveFolderId, setDriveFolderId] = useState('');
+  const [driveOauthToken, setDriveOauthToken] = useState('');
+
+  // Status
   const [saving, setSaving] = useState(false);
+  const [autoCovering, setAutoCovering] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState(null);
   const [notice, setNotice] = useState('');
+  const [error, setError] = useState('');
 
   useEffect(() => {
     api.getSettings().then((s) => {
+      setSettings(s);
       setServerName(s.server_name || 'GameFin');
-      setHasRawgKey(Boolean(s.has_rawg_key));
+      setDriveEnabled(Boolean(s.drive_enabled));
+      setDrivePreferRestore(s.drive_prefer_restore !== false);
+      setDriveBridgeUrl(s.drive_bridge_url || '');
+      setDriveFolderId(s.drive_folder_id || '');
     });
   }, []);
 
@@ -20,22 +50,68 @@ export default function SettingsModal({ onClose, onSaved }) {
     e.preventDefault();
     setSaving(true);
     setNotice('');
+    setError('');
     try {
-      const payload = { server_name: serverName };
+      const payload = {
+        server_name: serverName,
+        drive_enabled: driveEnabled,
+        drive_prefer_restore: drivePreferRestore,
+        drive_bridge_url: driveBridgeUrl,
+        drive_folder_id: driveFolderId,
+      };
+      if (steamKey.trim()) payload.steam_api_key = steamKey.trim();
       if (rawgKey.trim()) payload.rawg_api_key = rawgKey.trim();
+      if (driveBridgeSecret.trim()) payload.drive_bridge_secret = driveBridgeSecret.trim();
+      if (driveOauthToken.trim()) payload.drive_oauth_token = driveOauthToken.trim();
+
       const res = await api.updateSettings(payload);
-      setHasRawgKey(res.has_rawg_key);
+      setSettings(res);
+      setSteamKey('');
       setRawgKey('');
-      setNotice('Ajustes guardados.');
+      setDriveBridgeSecret('');
+      setDriveOauthToken('');
+      setNotice('Ajustes guardados correctamente.');
       onSaved(res.server_name);
+    } catch (err) {
+      setError(err.message);
     } finally {
       setSaving(false);
     }
   }
 
+  async function handleAutoCovers() {
+    setAutoCovering(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.autoFetchCovers();
+      setNotice(
+        `Carátulas de Steam actualizadas: ${res.updated} de ${res.checked} juegos sin carátula.`
+      );
+      onSaved(serverName);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAutoCovering(false);
+    }
+  }
+
+  async function handleCheckUpdate() {
+    setCheckingUpdate(true);
+    setError('');
+    try {
+      const res = await api.checkUpdate();
+      setUpdateInfo(res);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setCheckingUpdate(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-      <div className="w-full max-w-xl bg-jf-surface border border-jf-border rounded-2xl shadow-2xl overflow-hidden">
+      <div className="w-full max-w-2xl bg-jf-surface border border-jf-border rounded-2xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
         <div className="px-6 py-4 border-b border-jf-border flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Settings className="w-5 h-5 text-jf-cyan" />
@@ -46,73 +122,315 @@ export default function SettingsModal({ onClose, onSaved }) {
           </button>
         </div>
 
-        <div className="p-6 space-y-6">
+        {/* Tabs */}
+        <div className="px-6 border-b border-jf-border flex gap-5 bg-jf-bg/40 text-sm">
+          <button
+            onClick={() => setTab('general')}
+            className={`py-3 font-medium border-b-2 transition ${
+              tab === 'general'
+                ? 'border-jf-cyan text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            General y Steam
+          </button>
+          <button
+            onClick={() => setTab('drive')}
+            className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+              tab === 'drive'
+                ? 'border-emerald-400 text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <Cloud className="w-4 h-4" />
+            Google Drive (Saves)
+          </button>
+          <button
+            onClick={() => setTab('updates')}
+            className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+              tab === 'updates'
+                ? 'border-jf-purple text-white'
+                : 'border-transparent text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            <RefreshCw className="w-4 h-4" />
+            Actualizaciones y Red LAN
+          </button>
+        </div>
+
+        <div className="p-6 overflow-y-auto space-y-5">
+          {error && (
+            <div className="p-3 rounded-lg bg-red-500/15 border border-red-500/40 text-sm text-red-200">
+              {error}
+            </div>
+          )}
           {notice && (
             <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-sm text-emerald-200">
               {notice}
             </div>
           )}
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">Nombre del servidor</label>
-              <input
-                type="text"
-                value={serverName}
-                onChange={(e) => setServerName(e.target.value)}
-                className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
-              />
-            </div>
+          {tab === 'general' && (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">Nombre del servidor</label>
+                <input
+                  type="text"
+                  value={serverName}
+                  onChange={(e) => setServerName(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                />
+              </div>
 
-            <div>
-              <label className="block text-xs text-slate-400 mb-1">
-                Clave de API RAWG (opcional, para buscar carátulas automáticamente)
+              <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-white">
+                    Steam Web API Key (para descargar carátulas HD oficiales de Steam)
+                  </label>
+                  <a
+                    href="https://steamcommunity.com/dev/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-[11px] text-jf-cyan hover:underline inline-flex items-center gap-1"
+                  >
+                    Obtener Key <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <input
+                  type="password"
+                  value={steamKey}
+                  onChange={(e) => setSteamKey(e.target.value)}
+                  placeholder={
+                    settings?.has_steam_key
+                      ? '•••••••••••• (Steam Key guardada, escribí para reemplazar)'
+                      : 'Pegá tu Steam Web API Key aquí'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={handleAutoCovers}
+                  disabled={autoCovering}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-medium text-jf-cyan transition disabled:opacity-50"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {autoCovering
+                    ? 'Buscando carátulas en Steam...'
+                    : 'Descargar carátulas de Steam para juegos sin portada'}
+                </button>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">
+                  Clave RAWG (alternativa opcional para ROMs/juegos fuera de Steam)
+                </label>
+                <input
+                  type="password"
+                  value={rawgKey}
+                  onChange={(e) => setRawgKey(e.target.value)}
+                  placeholder={
+                    settings?.has_rawg_key
+                      ? '•••••••••••• (ya configurada)'
+                      : 'Opcional — rawg.io/apidocs'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition"
+              >
+                {saving ? 'Guardando...' : 'Guardar ajustes'}
+              </button>
+            </form>
+          )}
+
+          {tab === 'drive' && (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <p className="text-xs text-slate-300">
+                Cada partida guardada se almacena en el <strong>disco local</strong> y también se
+                respalda automáticamente en tu <strong>Google Drive</strong>. Al restaurar, GameFin
+                prioriza la copia de Google Drive (más segura) y usa el disco local si no hay
+                internet.
+              </p>
+
+              <label className="flex items-center gap-3 p-3 rounded-xl bg-jf-card border border-jf-border cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={driveEnabled}
+                  onChange={(e) => setDriveEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-500"
+                />
+                <span className="text-sm font-medium text-white">
+                  Activar copia automática de partidas en Google Drive
+                </span>
               </label>
-              <input
-                type="password"
-                value={rawgKey}
-                onChange={(e) => setRawgKey(e.target.value)}
-                placeholder={
-                  hasRawgKey
-                    ? '•••••••••••• (ya configurada, escribí para reemplazar)'
-                    : 'Obtené una gratis en rawg.io/apidocs'
-                }
-                className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
-              />
+
+              <label className="flex items-center gap-3 p-3 rounded-xl bg-jf-card border border-jf-border cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={drivePreferRestore}
+                  onChange={(e) => setDrivePreferRestore(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-500"
+                />
+                <span className="text-sm text-slate-200">
+                  Preferir Google Drive al restaurar partidas (fallback automático al disco local)
+                </span>
+              </label>
+
+              <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
+                <h3 className="text-xs font-semibold text-emerald-300 uppercase">
+                  Opción recomendada: Puente Google Apps Script (sin vencimiento de sesión)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Copiá el archivo <code className="text-slate-200">docs/google-drive-bridge.gs</code>{' '}
+                  en <code className="text-slate-200">script.google.com</code>, publicalo como Web
+                  App y pegá la URL aquí:
+                </p>
+                <input
+                  type="url"
+                  value={driveBridgeUrl}
+                  onChange={(e) => setDriveBridgeUrl(e.target.value)}
+                  placeholder="https://script.google.com/macros/s/.../exec"
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    type="password"
+                    value={driveBridgeSecret}
+                    onChange={(e) => setDriveBridgeSecret(e.target.value)}
+                    placeholder={
+                      settings?.has_drive_bridge_secret
+                        ? '•••••••• (Token secreto guardado)'
+                        : 'SECRET_TOKEN del script'
+                    }
+                    className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                  />
+                  <input
+                    type="text"
+                    value={driveFolderId}
+                    onChange={(e) => setDriveFolderId(e.target.value)}
+                    placeholder="ID de carpeta Drive (opcional)"
+                    className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <details className="p-3 rounded-xl bg-jf-card/40 border border-jf-border text-xs text-slate-400">
+                <summary className="cursor-pointer font-medium text-slate-300">
+                  Avanzado: usar OAuth Bearer Token de Google Drive API v3
+                </summary>
+                <input
+                  type="password"
+                  value={driveOauthToken}
+                  onChange={(e) => setDriveOauthToken(e.target.value)}
+                  placeholder={
+                    settings?.has_drive_oauth_token
+                      ? '•••••••• (OAuth token guardado)'
+                      : 'Bearer access token (ya29....)'
+                  }
+                  className="mt-2 w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
+              </details>
+
+              <button
+                type="submit"
+                disabled={saving}
+                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition"
+              >
+                {saving ? 'Guardando...' : 'Guardar configuración de Google Drive'}
+              </button>
+            </form>
+          )}
+
+          {tab === 'updates' && (
+            <div className="space-y-4">
+              {/* GitHub Auto-Updater */}
+              <div className="p-4 rounded-xl bg-jf-card/70 border border-jf-border space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">
+                      Actualizador conectado a GitHub
+                    </h3>
+                    <p className="text-xs text-slate-400">
+                      Versión actual:{' '}
+                      <strong className="text-jf-cyan">v{settings?.version || '0.2.0'}</strong> •
+                      Repo: <code className="text-slate-300">{settings?.github_repo}</code>
+                    </p>
+                  </div>
+                  <button
+                    onClick={handleCheckUpdate}
+                    disabled={checkingUpdate}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-semibold text-white transition"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+                    {checkingUpdate ? 'Buscando...' : 'Buscar actualizaciones'}
+                  </button>
+                </div>
+
+                {updateInfo && (
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-2 ${
+                      updateInfo.update_available
+                        ? 'bg-jf-cyan/10 border-jf-cyan/40 text-slate-100'
+                        : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    }`}
+                  >
+                    <p className="font-semibold">
+                      {updateInfo.update_available
+                        ? `¡Nueva versión disponible: v${updateInfo.latest_version}!`
+                        : `Estás al día (v${updateInfo.current_version}).`}
+                    </p>
+                    {updateInfo.notes && <p className="text-slate-300">{updateInfo.notes}</p>}
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      {updateInfo.apk_url && (
+                        <a
+                          href={updateInfo.apk_url}
+                          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-jf-cyan text-white font-semibold"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Descargar APK Android
+                        </a>
+                      )}
+                      <a
+                        href={updateInfo.release_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-jf-bg border border-jf-border text-slate-200"
+                      >
+                        Ver en GitHub <ExternalLink className="w-3 h-3" />
+                      </a>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* LAN Auto-Discovery */}
+              <div className="p-4 rounded-xl bg-jf-card/70 border border-jf-border space-y-2">
+                <h3 className="text-sm font-semibold text-white flex items-center gap-2">
+                  <Wifi className="w-4 h-4 text-emerald-400" />
+                  Transferencia directa por Red Local (LAN)
+                </h3>
+                <p className="text-xs text-slate-400">
+                  Autodescubrimiento UDP activo en el puerto{' '}
+                  <code className="text-emerald-300">:{settings?.discovery_port || 8098}</code>. Si
+                  tu PC y tu tablet/servidor están en la misma red Wi-Fi, el cliente CLI detecta el
+                  servidor automáticamente sin escribir la IP y transfiere directo por LAN:
+                </p>
+                <pre className="text-[11px] bg-jf-bg p-3 rounded-lg border border-jf-border text-slate-200 overflow-x-auto">
+{`# Detectar servidores GameFin en tu red local
+node client/gamefin-client.mjs discover
+
+# Instalar y jugar SIN pasar --server (usa tu red local automáticamente)
+node client/gamefin-client.mjs list
+node client/gamefin-client.mjs install <ID>
+node client/gamefin-client.mjs play <ID>`}
+                </pre>
+              </div>
             </div>
-
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition"
-            >
-              {saving ? 'Guardando...' : 'Guardar ajustes'}
-            </button>
-          </form>
-
-          <div className="p-4 rounded-xl bg-jf-card/70 border border-jf-border space-y-2">
-            <h3 className="text-sm font-semibold text-white flex items-center gap-2">
-              <Terminal className="w-4 h-4 text-jf-cyan" />
-              Cliente de escritorio (Instalación 1-clic + Cloud Saves)
-            </h3>
-            <p className="text-xs text-slate-400">
-              Desde cualquier PC en tu red local podés instalar juegos o sincronizar partidas:
-            </p>
-            <pre className="text-[11px] bg-jf-bg p-3 rounded-lg border border-jf-border text-slate-200 overflow-x-auto">
-{`# Listar juegos del servidor
-node client/gamefin-client.mjs list --server ${window.location.origin}
-
-# Descargar e instalar/extraer/montar ISO automáticamente
-node client/gamefin-client.mjs install <ID> --server ${window.location.origin}
-
-# Jugar estilo Steam Cloud (save-pull -> abre juego -> save-push al cerrar)
-node client/gamefin-client.mjs play <ID> --server ${window.location.origin}
-
-# Respaldar / restaurar saves (usa la ruta guardada en el juego si omitís la ruta)
-node client/gamefin-client.mjs save-push <ID> --server ${window.location.origin}
-node client/gamefin-client.mjs save-pull <ID> --server ${window.location.origin}`}
-            </pre>
-          </div>
+          )}
         </div>
       </div>
     </div>

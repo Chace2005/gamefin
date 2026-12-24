@@ -50,6 +50,7 @@ class GameFinService : Service() {
     }
 
     private var httpServer: GameFinHttpServer? = null
+    private var lanDiscovery: LanDiscoveryResponder? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -82,11 +83,18 @@ class GameFinService : Service() {
             setReferenceCounted(false)
             acquire()
         }
+        val db = GameFinDb(applicationContext)
         httpServer = GameFinHttpServer(applicationContext, PORT).also { it.start() }
+        lanDiscovery = LanDiscoveryResponder(
+            serverNameProvider = { db.getSetting("server_name", "GameFin Android") },
+            httpPort = PORT
+        ).also { it.start() }
         isRunning = true
     }
 
     private fun stopServer() {
+        lanDiscovery?.stop()
+        lanDiscovery = null
         httpServer?.stop()
         httpServer = null
         wakeLock?.let { if (it.isHeld) it.release() }

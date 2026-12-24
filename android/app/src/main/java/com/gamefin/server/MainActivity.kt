@@ -29,6 +29,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnGrantStorage: Button
     private lateinit var btnRefreshDrives: Button
     private lateinit var tvDrivesList: TextView
+    private lateinit var tvUpdateStatus: TextView
+    private lateinit var btnCheckUpdate: Button
+    private lateinit var btnInstallUpdate: Button
+    private var pendingApkUrl: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +46,9 @@ class MainActivity : AppCompatActivity() {
         btnGrantStorage = findViewById(R.id.btnGrantStorage)
         btnRefreshDrives = findViewById(R.id.btnRefreshDrives)
         tvDrivesList = findViewById(R.id.tvDrivesList)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate)
+        btnInstallUpdate = findViewById(R.id.btnInstallUpdate)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -72,7 +79,58 @@ class MainActivity : AppCompatActivity() {
         btnGrantStorage.setOnClickListener { requestStorageAccess() }
         btnRefreshDrives.setOnClickListener { refreshDrives() }
 
+        btnCheckUpdate.setOnClickListener { checkForUpdates() }
+        btnInstallUpdate.setOnClickListener {
+            if (pendingApkUrl.isNotEmpty()) {
+                tvUpdateStatus.text = "Descargando nuevo APK desde GitHub..."
+                btnInstallUpdate.isEnabled = false
+                Thread {
+                    try {
+                        GitHubUpdater.downloadAndInstallApk(this, pendingApkUrl)
+                        runOnUiThread {
+                            tvUpdateStatus.text = "Instalador abierto. Confirmá la actualización."
+                            btnInstallUpdate.isEnabled = true
+                        }
+                    } catch (e: Exception) {
+                        runOnUiThread {
+                            tvUpdateStatus.text = "Error descargando APK: ${e.message}"
+                            btnInstallUpdate.isEnabled = true
+                        }
+                    }
+                }.start()
+            }
+        }
+
         refreshUi()
+    }
+
+    private fun checkForUpdates() {
+        tvUpdateStatus.text = "Consultando GitHub Releases..."
+        btnCheckUpdate.isEnabled = false
+        Thread {
+            try {
+                val info = GitHubUpdater.checkUpdate()
+                runOnUiThread {
+                    btnCheckUpdate.isEnabled = true
+                    if (info.updateAvailable && info.apkUrl.isNotEmpty()) {
+                        pendingApkUrl = info.apkUrl
+                        tvUpdateStatus.text = "Nueva versión disponible: v${info.latestVersion} (actual: v${info.currentVersion})"
+                        tvUpdateStatus.setTextColor(0xFF00A4DC.toInt())
+                        btnInstallUpdate.visibility = android.view.View.VISIBLE
+                    } else {
+                        tvUpdateStatus.text = "✓ Estás al día (v${info.currentVersion})"
+                        tvUpdateStatus.setTextColor(0xFF34D399.toInt())
+                        btnInstallUpdate.visibility = android.view.View.GONE
+                    }
+                }
+            } catch (e: Exception) {
+                runOnUiThread {
+                    btnCheckUpdate.isEnabled = true
+                    tvUpdateStatus.text = "Error consultando GitHub: ${e.message}"
+                    tvUpdateStatus.setTextColor(0xFFF87171.toInt())
+                }
+            }
+        }.start()
     }
 
     override fun onResume() {

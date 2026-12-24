@@ -66,6 +66,8 @@ export function getDb() {
       size_bytes INTEGER NOT NULL DEFAULT 0,
       sha256 TEXT DEFAULT '',
       notes TEXT DEFAULT '',
+      drive_file_id TEXT DEFAULT '',
+      drive_url TEXT DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -78,6 +80,15 @@ export function getDb() {
     CREATE INDEX IF NOT EXISTS idx_game_files_game ON game_files(game_id);
     CREATE INDEX IF NOT EXISTS idx_saves_game ON saves(game_id);
   `);
+
+  // Safe migration for existing databases created in v0.1.0
+  const saveCols = db.prepare('PRAGMA table_info(saves)').all().map((c) => c.name);
+  if (!saveCols.includes('drive_file_id')) {
+    db.exec("ALTER TABLE saves ADD COLUMN drive_file_id TEXT DEFAULT '';");
+  }
+  if (!saveCols.includes('drive_url')) {
+    db.exec("ALTER TABLE saves ADD COLUMN drive_url TEXT DEFAULT '';");
+  }
 
   dbInstance = db;
   return db;

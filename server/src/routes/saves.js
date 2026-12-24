@@ -5,6 +5,7 @@ import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { SAVES_DIR } from '../config.js';
 import { getDb } from '../db.js';
+import { downloadSaveFromDrive, getDriveConfig, uploadSaveToDrive } from '../driveSync.js';
 import { sanitizeFileName } from '../utils/files.js';
 
 export default async function savesRoutes(app) {
@@ -38,7 +39,7 @@ export default async function savesRoutes(app) {
     return { game, saves };
   });
 
-  // Upload a new save snapshot for a game (multipart form-data)
+  // Upload a new save snapshot: stores on local disk AND mirrors to Google Drive if configured
   app.post('/api/games/:id/saves', async (req, reply) => {
     const gameId = Number(req.params.id);
     const db = getDb();
@@ -91,10 +92,31 @@ export default async function savesRoutes(app) {
       return reply.code(400).send({ error: 'No se recibió ningún archivo de partida guardada.' });
     }
 
+    // Mirror to Google Drive (non-fatal if offline; local copy is always safe)
+    let driveFileId = '';
+    let driveUrl = '';
+    let driveError = '';
+    try {
+      const driveRes = await uploadSaveToDrive({
+        filePath: savedFile.storedPath,
+        fileName: savedFile.fileName,
+        gameTitle: game.title,
+        slotName,
+        sha256: savedFile.sha256,
+      });
+      if (driveRes) {
+        driveFileId = driveRes.drive_file_id || '';
+        driveUrl = driveRes.drive_url || '';
+      }
+    } catch (err) {
+      driveError = err.message;
+      app.log.warn(`Google Drive mirror failed for game ${gameId}: ${err.message}`);
+    }
+
     const info = db
       .prepare(`
-        INSERT INTO saves (game_id, slot_name, device_name, file_name, stored_path, size_bytes, sha256, notes)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO saves (game_id, slot_name, device_name, file_name, stored_path, size_bytes, sha256, notes, drive_file_id, drive_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         gameId,
@@ -104,23 +126,61 @@ export default async function savesRoutes(app) {
         savedFile.storedPath,
         savedFile.sizeBytes,
         savedFile.sha256,
-        notes
+        notes,
+        driveFileId,
+        driveUrl
       );
 
     const save = db.prepare('SELECT * FROM saves WHERE id = ?').get(Number(info.lastInsertRowid));
-    return reply.code(201).send({ save });
+    return reply.code(201).send({
+      save,
+      drive_synced: Boolean(driveFileId),
+      drive_error: driveError || undefined,
+    });
   });
 
-  // Download a save snapshot
+  // Download a save snapshot: prefers Google Drive when configured & available, falls back to local disk
   app.get('/api/saves/:saveId/download', async (req, reply) => {
     const saveId = Number(req.params.saveId);
+    const sourcePref = req.query?.source || 'auto'; // 'auto' | 'drive' | 'local'
     const db = getDb();
     const save = db.prepare('SELECT * FROM saves WHERE id = ?').get(saveId);
-    if (!save || !fs.existsSync(save.stored_path)) {
+    if (!save) {
       return reply.code(404).send({ error: 'Partida guardada no encontrada.' });
     }
 
+    const driveCfg = getDriveConfig();
+    const shouldTryDrive =
+      save.drive_file_id &&
+      (sourcePref === 'drive' || (sourcePref === 'auto' && driveCfg.enabled && driveCfg.preferDrive));
+
+    if (shouldTryDrive) {
+      try {
+        const buffer = await downloadSaveFromDrive(save.drive_file_id);
+        if (buffer) {
+          reply.header('X-GameFin-Source', 'google-drive');
+          reply.header('Content-Type', 'application/octet-stream');
+          reply.header('Content-Length', buffer.length);
+          reply.header(
+            'Content-Disposition',
+            `attachment; filename*=UTF-8''${encodeURIComponent(save.file_name)}`
+          );
+          return reply.send(buffer);
+        }
+      } catch (err) {
+        app.log.warn(`Google Drive download failed, falling back to local disk: ${err.message}`);
+        if (sourcePref === 'drive') {
+          return reply.code(502).send({ error: `Error descargando desde Google Drive: ${err.message}` });
+        }
+      }
+    }
+
+    if (!fs.existsSync(save.stored_path)) {
+      return reply.code(404).send({ error: 'El archivo local de la partida no existe en disco.' });
+    }
+
     const stat = fs.statSync(save.stored_path);
+    reply.header('X-GameFin-Source', 'local-disk');
     reply.header('Content-Type', 'application/octet-stream');
     reply.header('Content-Length', stat.size);
     reply.header(

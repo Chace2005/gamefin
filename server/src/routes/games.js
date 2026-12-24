@@ -3,7 +3,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { COVERS_DIR } from '../config.js';
 import { getDb } from '../db.js';
-import { searchRawgMetadata } from '../metadata.js';
+import { searchRawgMetadata, searchSteamMetadata } from '../metadata.js';
 import { sanitizeFileName } from '../utils/files.js';
 
 function enrichGameRow(row) {
@@ -197,14 +197,56 @@ export default async function gamesRoutes(app) {
 
   app.get('/api/metadata/search', async (req, reply) => {
     const q = (req.query?.q || '').trim();
+    const provider = (req.query?.provider || 'steam').toLowerCase();
     if (!q) {
       return reply.code(400).send({ error: 'Falta el parámetro "q".' });
     }
     try {
-      const results = await searchRawgMetadata(q);
-      return { results };
+      const results =
+        provider === 'rawg' ? await searchRawgMetadata(q) : await searchSteamMetadata(q);
+      return { provider, results };
     } catch (err) {
       return reply.code(400).send({ error: err.message });
     }
+  });
+
+  // Batch fetch Steam covers & metadata for games missing a cover
+  app.post('/api/games/auto-covers', async () => {
+    const db = getDb();
+    const games = db
+      .prepare(
+        "SELECT id, title FROM games WHERE is_missing = 0 AND (cover_url = '' OR cover_url IS NULL)"
+      )
+      .all();
+
+    let updated = 0;
+    const errors = [];
+    for (const g of games) {
+      try {
+        const hits = await searchSteamMetadata(g.title);
+        const top = hits[0];
+        if (top && top.cover_url) {
+          db.prepare(
+            `UPDATE games
+             SET cover_url = ?, backdrop_url = ?, genres = COALESCE(NULLIF(genres, ''), ?),
+                 description = COALESCE(NULLIF(description, ''), ?),
+                 release_year = COALESCE(release_year, ?),
+                 updated_at = datetime('now')
+             WHERE id = ?`
+          ).run(
+            top.cover_url,
+            top.backdrop_url || '',
+            top.genres || '',
+            top.description || '',
+            top.release_year || null,
+            g.id
+          );
+          updated += 1;
+        }
+      } catch (err) {
+        errors.push({ id: g.id, title: g.title, error: err.message });
+      }
+    }
+    return { checked: games.length, updated, errors };
   });
 }
