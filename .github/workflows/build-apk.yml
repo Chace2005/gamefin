@@ -89,3 +89,33 @@ jobs:
         with:
           files: dist-appimage/GameFin-Duo-x86_64.AppImage
           generate_release_notes: true
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install client dependencies and build Windows standalone portable zip
+        shell: pwsh
+        run: |
+          npm --prefix client ci --omit=dev
+          ./scripts/build-windows-portable.ps1
+
+      - name: Upload GameFin-Duo Windows Portable artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: GameFin-Duo-Windows-x64-Portable
+          path: dist-windows/GameFin-Duo-Windows-x64-Portable.zip
+
+      - name: Publish Windows Portable ZIP to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-windows/GameFin-Duo-Windows-x64-Portable.zip
+          generate_release_notes: true

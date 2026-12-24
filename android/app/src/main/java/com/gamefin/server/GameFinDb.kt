@@ -264,7 +264,8 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         gameType: String?,
         platform: String?,
         favorite: Boolean,
-        sort: String?
+        sort: String?,
+        userId: Long? = null
     ): JSONArray {
         val conds = mutableListOf<String>()
         val args = mutableListOf<String>()
@@ -287,7 +288,12 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             args.add(platform)
         }
         if (favorite) {
-            conds.add("g.favorite = 1")
+            if (userId != null) {
+                conds.add("EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = ? AND uf.game_id = g.id)")
+                args.add(userId.toString())
+            } else {
+                conds.add("g.favorite = 1")
+            }
         }
 
         val where = if (conds.isNotEmpty()) "WHERE ${conds.joinToString(" AND ")}" else ""
@@ -298,12 +304,20 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             else -> "g.title COLLATE NOCASE ASC"
         }
 
+        val favSelect = if (userId != null) {
+            "EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = $userId AND uf.game_id = g.id) AS favorite"
+        } else {
+            "g.favorite"
+        }
+        val saveFilter = if (userId != null) "AND (s.user_id = $userId OR s.user_id IS NULL)" else ""
+
         val arr = JSONArray()
         readableDatabase.rawQuery(
             """
             SELECT g.*,
+                   $favSelect,
                    l.name AS library_name,
-                   (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id) AS save_count,
+                   (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id $saveFilter) AS save_count,
                    (SELECT COUNT(*) FROM game_files gf WHERE gf.game_id = g.id AND gf.role IN ('dlc', 'patch')) AS dlc_count
             FROM games g
             JOIN libraries l ON l.id = g.library_id
@@ -317,7 +331,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         return arr
     }
 
-    fun getGameDetail(id: Long): JSONObject? {
+    fun getGameDetail(id: Long, userId: Long? = null): JSONObject? {
         val game = readableDatabase.rawQuery(
             """
             SELECT g.*, l.name AS library_name, l.path AS library_path
@@ -327,8 +341,17 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             """.trimIndent(),
             arrayOf(id.toString())
         ).use { c ->
-            if (c.moveToFirst()) enrichGame(cursorToJson(c)) else null
+            if (c.moveToFirst()) cursorToJson(c) else null
         } ?: return null
+
+        if (userId != null) {
+            var isFav = 0
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM user_favorites WHERE user_id = ? AND game_id = ?",
+                arrayOf(userId.toString(), id.toString())
+            ).use { c -> if (c.moveToFirst()) isFav = 1 }
+            game.put("favorite", isFav)
+        }
 
         val files = JSONArray()
         readableDatabase.rawQuery(
@@ -338,16 +361,10 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             while (c.moveToNext()) files.put(cursorToJson(c))
         }
 
-        val saves = JSONArray()
-        readableDatabase.rawQuery(
-            "SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC",
-            arrayOf(id.toString())
-        ).use { c ->
-            while (c.moveToNext()) saves.put(cursorToJson(c))
-        }
+        val saves = listGameSaves(id, userId)
 
         return JSONObject().apply {
-            put("game", game)
+            put("game", enrichGame(game))
             put("files", files)
             put("saves", saves)
         }
@@ -359,13 +376,30 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun updateGame(id: Long, body: JSONObject): JSONObject? {
+    fun updateGame(id: Long, body: JSONObject, userId: Long? = null): JSONObject? {
+        if (userId != null && body.has("favorite")) {
+            val isFav = body.optBoolean("favorite", false) || body.optInt("favorite", 0) == 1
+            if (isFav) {
+                writableDatabase.execSQL(
+                    "INSERT OR IGNORE INTO user_favorites (user_id, game_id) VALUES (?, ?)",
+                    arrayOf(userId, id)
+                )
+            } else {
+                writableDatabase.delete(
+                    "user_favorites",
+                    "user_id = ? AND game_id = ?",
+                    arrayOf(userId.toString(), id.toString())
+                )
+            }
+        }
+
         val allowed = listOf(
             "title", "game_type", "platform", "cover_url", "backdrop_url",
             "description", "release_year", "genres", "save_path_hint", "notes", "favorite"
         )
         val cv = ContentValues()
         for (key in allowed) {
+            if (key == "favorite" && userId != null) continue
             if (!body.has(key)) continue
             when (key) {
                 "favorite" -> cv.put(key, if (body.optBoolean(key, false) || body.optInt(key, 0) == 1) 1 else 0)
@@ -384,7 +418,16 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
                 arrayOf(id)
             )
         }
-        return getGameRow(id)
+        val row = getGameRow(id) ?: return null
+        if (userId != null) {
+            var isFav = false
+            readableDatabase.rawQuery(
+                "SELECT 1 FROM user_favorites WHERE user_id = ? AND game_id = ?",
+                arrayOf(userId.toString(), id.toString())
+            ).use { c -> if (c.moveToFirst()) isFav = true }
+            row.put("favorite", isFav)
+        }
+        return row
     }
 
     fun getGameFile(fileId: Long): JSONObject? {

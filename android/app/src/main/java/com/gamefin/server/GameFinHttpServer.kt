@@ -467,14 +467,16 @@ class GameFinHttpServer(
                     val platform = call.request.queryParameters["platform"]
                     val fav = call.request.queryParameters["favorite"] in listOf("1", "true")
                     val sort = call.request.queryParameters["sort"]
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     call.respondJson(
-                        JSONObject().put("games", db.listGames(q, libId, gameType, platform, fav, sort))
+                        JSONObject().put("games", db.listGames(q, libId, gameType, platform, fav, sort, uid))
                     )
                 }
 
                 get("/api/games/{id}") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
-                    val detail = db.getGameDetail(id)
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    val detail = db.getGameDetail(id, uid)
                     if (detail == null) {
                         call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
                     } else {
@@ -484,8 +486,9 @@ class GameFinHttpServer(
 
                 patch("/api/games/{id}") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
-                    val updated = db.updateGame(id, body)
+                    val updated = db.updateGame(id, body, uid)
                     if (updated == null) {
                         call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
                     } else {
