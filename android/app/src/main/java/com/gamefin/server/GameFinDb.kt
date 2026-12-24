@@ -13,7 +13,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     context,
     File(context.filesDir, "gamefin.db").absolutePath,
     null,
-    2
+    3
 ) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -78,9 +78,31 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         )
         db.execSQL(
             """
+            CREATE TABLE IF NOT EXISTS users (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              name TEXT NOT NULL UNIQUE,
+              pin_hash TEXT NOT NULL DEFAULT '',
+              avatar_color TEXT NOT NULL DEFAULT '#00a4dc',
+              is_admin INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL DEFAULT (datetime('now'))
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS user_favorites (
+              user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+              game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+              PRIMARY KEY (user_id, game_id)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
             CREATE TABLE IF NOT EXISTS saves (
               id INTEGER PRIMARY KEY AUTOINCREMENT,
               game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+              user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
               slot_name TEXT NOT NULL DEFAULT 'Principal',
               device_name TEXT NOT NULL DEFAULT 'Web',
               file_name TEXT NOT NULL,
@@ -111,6 +133,34 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 2) {
             runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN drive_file_id TEXT DEFAULT ''") }
             runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN drive_url TEXT DEFAULT ''") }
+        }
+        if (oldVersion < 3) {
+            runCatching {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS users (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      name TEXT NOT NULL UNIQUE,
+                      pin_hash TEXT NOT NULL DEFAULT '',
+                      avatar_color TEXT NOT NULL DEFAULT '#00a4dc',
+                      is_admin INTEGER NOT NULL DEFAULT 0,
+                      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+                    )
+                    """.trimIndent()
+                )
+            }
+            runCatching {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS user_favorites (
+                      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                      game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+                      PRIMARY KEY (user_id, game_id)
+                    )
+                    """.trimIndent()
+                )
+            }
+            runCatching { db.execSQL("ALTER TABLE saves ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL") }
         }
     }
 
@@ -407,6 +457,55 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
 
     fun deleteSave(saveId: Long): Int =
         writableDatabase.delete("saves", "id = ?", arrayOf(saveId.toString()))
+
+    fun listUsers(): JSONArray {
+        val arr = JSONArray()
+        readableDatabase.rawQuery(
+            "SELECT id, name, avatar_color, is_admin, (pin_hash != '') AS has_pin, created_at FROM users ORDER BY is_admin DESC, name ASC",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val obj = cursorToJson(c)
+                obj.put("is_admin", obj.optInt("is_admin", 0) == 1)
+                obj.put("has_pin", obj.optInt("has_pin", 0) == 1)
+                arr.put(obj)
+            }
+        }
+        return arr
+    }
+
+    fun createUser(name: String, pinHash: String, avatarColor: String, isAdmin: Boolean): JSONObject {
+        var count = 0L
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM users", null).use { c ->
+            if (c.moveToFirst()) count = c.getLong(0)
+        }
+        val cv = ContentValues().apply {
+            put("name", name)
+            put("pin_hash", pinHash)
+            put("avatar_color", avatarColor)
+            put("is_admin", if (count == 0L || isAdmin) 1 else 0)
+        }
+        val id = writableDatabase.insertOrThrow("users", null, cv)
+        readableDatabase.rawQuery(
+            "SELECT id, name, avatar_color, is_admin, (pin_hash != '') AS has_pin, created_at FROM users WHERE id = ?",
+            arrayOf(id.toString())
+        ).use { c ->
+            c.moveToFirst()
+            val obj = cursorToJson(c)
+            obj.put("is_admin", obj.optInt("is_admin", 0) == 1)
+            obj.put("has_pin", obj.optInt("has_pin", 0) == 1)
+            return obj
+        }
+    }
+
+    fun getUserWithPin(id: Long): JSONObject? {
+        readableDatabase.rawQuery("SELECT * FROM users WHERE id = ?", arrayOf(id.toString())).use { c ->
+            return if (c.moveToFirst()) cursorToJson(c) else null
+        }
+    }
+
+    fun deleteUser(id: Long): Int =
+        writableDatabase.delete("users", "id = ?", arrayOf(id.toString()))
 
     private fun enrichGame(obj: JSONObject): JSONObject {
         val cover = obj.optString("cover_url", "")

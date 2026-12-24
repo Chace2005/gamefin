@@ -1,7 +1,30 @@
 const API_BASE = '';
+const USER_STORAGE_KEY = 'gamefin_active_user';
+
+export function getStoredUser() {
+  try {
+    const raw = localStorage.getItem(USER_STORAGE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setStoredUser(user) {
+  if (!user) {
+    localStorage.removeItem(USER_STORAGE_KEY);
+  } else {
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(user));
+  }
+}
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, options);
+  const activeUser = getStoredUser();
+  const headers = new Headers(options.headers || {});
+  if (activeUser?.id) {
+    headers.set('X-GameFin-User', String(activeUser.id));
+  }
+  const res = await fetch(`${API_BASE}${path}`, { ...options, headers });
   const contentType = res.headers.get('content-type') || '';
   const data = contentType.includes('application/json') ? await res.json() : null;
   if (!res.ok) {
@@ -12,6 +35,7 @@ async function request(path, options = {}) {
 
 export const api = {
   getStats: () => request('/api/stats'),
+  getSystemStatus: () => request('/api/system/status'),
   getSettings: () => request('/api/settings'),
   updateSettings: (body) =>
     request('/api/settings', {
@@ -20,6 +44,23 @@ export const api = {
       body: JSON.stringify(body),
     }),
 
+  // Users & Profiles
+  getUsers: () => request('/api/users'),
+  createUser: (body) =>
+    request('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
+  loginUser: (user_id, pin = '') =>
+    request('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ user_id, pin }),
+    }),
+  deleteUser: (id) => request(`/api/users/${id}`, { method: 'DELETE' }),
+
+  // Libraries
   getLibraries: () => request('/api/libraries'),
   createLibrary: (body) =>
     request('/api/libraries', {
@@ -31,6 +72,7 @@ export const api = {
   scanLibrary: (id) => request(`/api/libraries/${id}/scan`, { method: 'POST' }),
   scanAllLibraries: () => request('/api/libraries/scan-all', { method: 'POST' }),
 
+  // Games & Metadata
   getGames: (params = {}) => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) {
@@ -40,6 +82,7 @@ export const api = {
     return request(`/api/games${query}`);
   },
   getGame: (id) => request(`/api/games/${id}`),
+  detectSavePath: (id) => request(`/api/games/${id}/detect-save-path`),
   updateGame: (id, body) =>
     request(`/api/games/${id}`, {
       method: 'PATCH',
@@ -56,6 +99,7 @@ export const api = {
   autoFetchCovers: () => request('/api/games/auto-covers', { method: 'POST' }),
   checkUpdate: () => request('/api/update/check'),
 
+  // Cloud Saves
   getAllSaves: (limit = 100) => request(`/api/saves?limit=${limit}`),
   uploadSave: (gameId, { file, slot_name, device_name, notes }) => {
     const fd = new FormData();
@@ -66,6 +110,50 @@ export const api = {
     return request(`/api/games/${gameId}/saves`, { method: 'POST', body: fd });
   },
   deleteSave: (saveId) => request(`/api/saves/${saveId}`, { method: 'DELETE' }),
+
+  // Chunked upload directly to external disk (4 MB chunks)
+  uploadGameFile: async ({ libraryId, subfolder, file, onProgress, signal }) => {
+    const CHUNK_SIZE = 4 * 1024 * 1024;
+    const init = await request('/api/uploads/init', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        library_id: libraryId,
+        subfolder,
+        file_name: file.name,
+        total_size: file.size,
+      }),
+    });
+
+    const uploadId = init.upload_id;
+    const startTime = Date.now();
+    let offset = 0;
+
+    try {
+      while (offset < file.size) {
+        if (signal?.aborted) {
+          await request(`/api/uploads/${uploadId}`, { method: 'DELETE' });
+          throw new Error('Subida cancelada por el usuario.');
+        }
+        const chunk = file.slice(offset, Math.min(offset + CHUNK_SIZE, file.size));
+        const fd = new FormData();
+        fd.append('chunk', chunk, 'chunk.bin');
+        await request(`/api/uploads/${uploadId}/chunk`, { method: 'POST', body: fd });
+        offset += chunk.size;
+        const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+        onProgress?.({
+          uploaded: offset,
+          total: file.size,
+          percent: Math.round((offset / file.size) * 100),
+          speedBps: offset / elapsedSec,
+        });
+      }
+      return await request(`/api/uploads/${uploadId}/complete`, { method: 'POST' });
+    } catch (err) {
+      await request(`/api/uploads/${uploadId}`, { method: 'DELETE' }).catch(() => {});
+      throw err;
+    }
+  },
 
   gameDownloadUrl: (gameId) => `${API_BASE}/api/games/${gameId}/download`,
   fileDownloadUrl: (fileId) => `${API_BASE}/api/files/${fileId}/download`,

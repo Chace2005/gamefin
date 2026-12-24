@@ -96,21 +96,55 @@ async function ensureServer() {
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
+const EMULATORS_PATH = path.join(STATE_DIR, 'emulators.json');
 
-function loadRegistry() {
+function loadJsonFile(filePath) {
   try {
-    if (fs.existsSync(REGISTRY_PATH)) {
-      return JSON.parse(fs.readFileSync(REGISTRY_PATH, 'utf8'));
+    if (fs.existsSync(filePath)) {
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
     }
   } catch {
-    // ignore corrupt registry
+    // ignore corrupt file
   }
   return {};
 }
 
-function saveRegistry(reg) {
+function saveJsonFile(filePath, data) {
   fs.mkdirSync(STATE_DIR, { recursive: true });
-  fs.writeFileSync(REGISTRY_PATH, JSON.stringify(reg, null, 2), 'utf8');
+  fs.writeFileSync(filePath, JSON.stringify(data, null, 2), 'utf8');
+}
+
+function loadRegistry() {
+  return loadJsonFile(REGISTRY_PATH);
+}
+
+function saveRegistry(reg) {
+  saveJsonFile(REGISTRY_PATH, reg);
+}
+
+function loadEmulators() {
+  return loadJsonFile(EMULATORS_PATH);
+}
+
+function saveEmulators(emus) {
+  saveJsonFile(EMULATORS_PATH, emus);
+}
+
+const ROM_EXTS = new Set([
+  '.nsp', '.xci', '.nsz', '.cia', '.3ds', '.nds', '.gba', '.gbc', '.gb',
+  '.sfc', '.smc', '.nes', '.z64', '.n64', '.rvz', '.wbfs', '.chd', '.pbp',
+  '.cso', '.iso', '.cue', '.md',
+]);
+
+function findLikelyRom(rootDir) {
+  if (!rootDir || !fs.existsSync(rootDir)) return '';
+  const entries = fs.readdirSync(rootDir, { withFileTypes: true });
+  for (const e of entries) {
+    if (e.isFile() && ROM_EXTS.has(path.extname(e.name).toLowerCase())) {
+      return path.join(rootDir, e.name);
+    }
+  }
+  return '';
 }
 
 function formatBytes(bytes) {
@@ -525,26 +559,42 @@ async function cmdPlay() {
   const entry = reg[String(gameId)] || {};
 
   const explicitExe = getFlag('exe', '');
-  const exePath = explicitExe
-    ? expandSavePath(explicitExe, entry.dir || '')
-    : entry.exe || findLikelyExecutable(entry.dir || '');
+  const emulators = loadEmulators();
+  const emuConfig = game.game_type === 'rom' ? emulators[game.platform] : null;
+  let romPath = '';
+  let exePath = '';
+  let launchArgs = [];
+
+  if (game.game_type === 'rom' && emuConfig?.exe) {
+    romPath = findLikelyRom(entry.dir || '') || entry.exe || '';
+    exePath = expandSavePath(emuConfig.exe, entry.dir || '');
+    const rawArgs = (emuConfig.args || '{rom}').split(/\s+/).filter(Boolean);
+    launchArgs = rawArgs.map((a) => a.replace(/\{rom\}/g, romPath));
+  } else {
+    exePath = explicitExe
+      ? expandSavePath(explicitExe, entry.dir || '')
+      : entry.exe || findLikelyExecutable(entry.dir || '');
+  }
 
   if (!exePath || !fs.existsSync(exePath)) {
     console.error(
       `✖ No se encontró el ejecutable local para "${game.title}".\n` +
-        `  Instalalo primero con "install ${gameId}" o pasá la ruta una vez con:\n` +
-        `  node client/gamefin-client.mjs play ${gameId} --exe "C:\\ruta\\al\\juego.exe" --server ${SERVER}`
+        (game.game_type === 'rom'
+          ? `  Configurá el emulador para "${game.platform}" con:\n` +
+            `  node client/gamefin-client.mjs emulator set "${game.platform}" "C:\\ruta\\emulador.exe"\n`
+          : `  Instalalo primero con "install ${gameId}" o pasá la ruta una vez con:\n` +
+            `  node client/gamefin-client.mjs play ${gameId} --exe "C:\\ruta\\al\\juego.exe"`)
     );
     process.exit(1);
   }
 
   // Persist exe & dir in local registry so future `play <id>` needs no flags
   const gameDir = entry.dir || path.dirname(exePath);
-  const explicitSaveDir = getFlag('save-dir', '');
+  const explicitSaveDir = getFlag('save-dir', '') || emuConfig?.saveDir || '';
   reg[String(gameId)] = {
     title: game.title,
     dir: gameDir,
-    exe: exePath,
+    exe: romPath || exePath,
     savePath: explicitSaveDir || game.save_path_hint || entry.savePath || '',
     updatedAt: new Date().toISOString(),
   };
@@ -557,7 +607,7 @@ async function cmdPlay() {
   const noPush = hasFlag('no-push');
 
   console.log(`\n🎮 GameFin Cloud Play — ${game.title}`);
-  console.log(`   Ejecutable: ${exePath}`);
+  console.log(`   Ejecutable: ${exePath}${romPath ? ` [ROM: ${path.basename(romPath)}]` : ''}`);
   if (saveDir) {
     console.log(`   Carpeta de saves: ${saveDir}`);
   } else {
@@ -572,10 +622,10 @@ async function cmdPlay() {
     await pullSave(gameId, saveDir, { silentIfEmpty: true });
   }
 
-  // 2. Launch game and wait until exit
+  // 2. Launch game (or emulator with ROM) and wait until exit
   console.log('\n[2/3] Iniciando juego... (cuando cierres el juego se subirá tu progreso)\n');
   const startTime = Date.now();
-  const res = spawnSync(exePath, [], {
+  const res = spawnSync(exePath, launchArgs, {
     cwd: path.dirname(exePath),
     stdio: 'inherit',
     shell: process.platform === 'win32' && path.extname(exePath).toLowerCase() === '.bat',
@@ -658,6 +708,42 @@ async function cmdDiscover() {
   console.log('');
 }
 
+function cmdEmulator() {
+  const sub = getPositionalArg(1);
+  const emus = loadEmulators();
+  if (!sub || sub === 'list') {
+    const keys = Object.keys(emus);
+    if (!keys.length) {
+      console.log('No hay emuladores configurados todavía.');
+      console.log('Ejemplo: node client/gamefin-client.mjs emulator set "Nintendo Switch" "C:\\Ryujinx\\Ryujinx.exe"');
+      return;
+    }
+    console.log('\nEmuladores configurados:\n');
+    for (const k of keys) {
+      console.log(`  • ${k}: ${emus[k].exe} (args: ${emus[k].args || '{rom}'})`);
+    }
+    console.log('');
+    return;
+  }
+  if (sub === 'set') {
+    const platform = getPositionalArg(2);
+    const exe = getPositionalArg(3);
+    if (!platform || !exe) {
+      console.error('Uso: emulator set "<Plataforma>" "<ruta_emulador.exe>" [--args "{rom}"] [--save-dir "<ruta>"]');
+      process.exit(1);
+    }
+    emus[platform] = {
+      exe,
+      args: getFlag('args', '{rom}'),
+      saveDir: getFlag('save-dir', ''),
+    };
+    saveEmulators(emus);
+    console.log(`✓ Emulador configurado para "${platform}": ${exe}`);
+    return;
+  }
+  console.error(`Subcomando desconocido: ${sub}`);
+}
+
 // Run CLI only when executed directly
 if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith('gamefin-client.mjs')) {
   try {
@@ -665,6 +751,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       printHelp();
     } else if (command === 'discover') {
       await cmdDiscover();
+    } else if (command === 'emulator') {
+      cmdEmulator();
     } else {
       await ensureServer();
       if (command === 'list') {

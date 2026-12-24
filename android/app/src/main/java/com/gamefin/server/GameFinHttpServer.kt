@@ -1,6 +1,11 @@
 package com.gamefin.server
 
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Build
+import android.os.StatFs
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -42,6 +47,8 @@ import java.net.URL
 import java.net.URLEncoder
 import java.security.DigestInputStream
 import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -49,9 +56,19 @@ class GameFinHttpServer(
     private val appContext: Context,
     private val port: Int = 8097
 ) {
+    private data class UploadSession(
+        val uploadId: String,
+        val libraryId: Long,
+        val finalFile: File,
+        val tempFile: File,
+        val totalSize: Long,
+        @Volatile var receivedBytes: Long = 0L
+    )
+
     private val db = GameFinDb(appContext)
     private val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
     private val savesDir = File(appContext.filesDir, "saves").apply { mkdirs() }
+    private val activeUploads = ConcurrentHashMap<String, UploadSession>()
     private var engine: ApplicationEngine? = null
 
     fun start() {
@@ -61,6 +78,7 @@ class GameFinHttpServer(
                 anyHost()
                 allowHeader(HttpHeaders.ContentType)
                 allowHeader(HttpHeaders.Range)
+                allowHeader("X-GameFin-User")
                 allowMethod(HttpMethod.Get)
                 allowMethod(HttpMethod.Post)
                 allowMethod(HttpMethod.Put)
@@ -139,6 +157,223 @@ class GameFinHttpServer(
 
                 get("/api/stats") {
                     call.respondJson(db.getStats())
+                }
+
+                // Tablet System Monitor (Disks, Battery, Temperature)
+                get("/api/system/status") {
+                    val libs = db.listLibraries()
+                    val disks = JSONArray()
+                    for (i in 0 until libs.length()) {
+                        val lib = libs.getJSONObject(i)
+                        val p = lib.getString("path")
+                        val diskObj = JSONObject().apply {
+                            put("id", lib.getLong("id"))
+                            put("name", lib.getString("name"))
+                            put("path", p)
+                        }
+                        try {
+                            val st = StatFs(p)
+                            diskObj.put("online", true)
+                            diskObj.put("total_bytes", st.totalBytes)
+                            diskObj.put("free_bytes", st.availableBytes)
+                        } catch (_: Exception) {
+                            diskObj.put("online", false)
+                            diskObj.put("total_bytes", 0L)
+                            diskObj.put("free_bytes", 0L)
+                        }
+                        disks.put(diskObj)
+                    }
+
+                    val batIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                    val batteryJson = batIntent?.let { bi ->
+                        val level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                        val scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                        val status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        val tempTenths = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
+                        JSONObject().apply {
+                            put("level", (level * 100) / scale)
+                            put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
+                            if (tempTenths > 0) put("temperature_c", tempTenths / 10.0)
+                        }
+                    }
+
+                    val dataSt = runCatching { StatFs(appContext.filesDir.absolutePath) }.getOrNull()
+                    val dataDisk = dataSt?.let {
+                        JSONObject().put("total_bytes", it.totalBytes).put("free_bytes", it.availableBytes)
+                    }
+
+                    call.respondJson(
+                        JSONObject().apply {
+                            put("platform", "android")
+                            put("hostname", Build.MODEL ?: "Android Tablet")
+                            put("lan_ip", GameFinService.getLocalIpAddress())
+                            put("port", port)
+                            put("battery", batteryJson ?: JSONObject.NULL)
+                            put("data_disk", dataDisk ?: JSONObject.NULL)
+                            put("disks", disks)
+                        }
+                    )
+                }
+
+                // User Profiles (Jellyfin-style PIN)
+                get("/api/users") {
+                    call.respondJson(JSONObject().put("users", db.listUsers()))
+                }
+
+                post("/api/users") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val name = body.optString("name", "").trim()
+                    if (name.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "El nombre del perfil es obligatorio."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val pin = body.optString("pin", "").trim()
+                    val pinHash = if (pin.isEmpty()) "" else sha256Text("gamefin_pin:$pin")
+                    val color = body.optString("avatar_color", "#00a4dc")
+                    val isAdmin = body.optBoolean("is_admin", false)
+                    try {
+                        val user = db.createUser(name, pinHash, color, isAdmin)
+                        call.respondJson(JSONObject().put("user", user), HttpStatusCode.Created)
+                    } catch (e: Exception) {
+                        val code = if (e.message?.contains("UNIQUE", true) == true) HttpStatusCode.Conflict else HttpStatusCode.BadRequest
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error creando perfil"), code)
+                    }
+                }
+
+                post("/api/auth/login") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val uid = body.optLong("user_id", 0L)
+                    val pin = body.optString("pin", "").trim()
+                    val user = db.getUserWithPin(uid)
+                    if (user == null) {
+                        call.respondJson(JSONObject().put("error", "Perfil no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val storedHash = user.optString("pin_hash", "")
+                    if (storedHash.isNotEmpty() && storedHash != sha256Text("gamefin_pin:$pin")) {
+                        call.respondJson(JSONObject().put("error", "PIN incorrecto."), HttpStatusCode.Unauthorized)
+                        return@post
+                    }
+                    call.respondJson(
+                        JSONObject().put(
+                            "user",
+                            JSONObject().apply {
+                                put("id", user.getLong("id"))
+                                put("name", user.getString("name"))
+                                put("avatar_color", user.optString("avatar_color", "#00a4dc"))
+                                put("is_admin", user.optInt("is_admin", 0) == 1)
+                                put("has_pin", storedHash.isNotEmpty())
+                            }
+                        )
+                    )
+                }
+
+                delete("/api/users/{id}") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    if (db.deleteUser(id) == 0) {
+                        call.respondJson(JSONObject().put("error", "Perfil no encontrado."), HttpStatusCode.NotFound)
+                    } else {
+                        call.respondJson(JSONObject().put("ok", true))
+                    }
+                }
+
+                // Save-path Auto-Detector
+                get("/api/games/{id}/detect-save-path") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val game = db.getGameRow(id)
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    call.respondJson(JSONObject().put("suggestions", SavePathsDb.detectForGame(game)))
+                }
+
+                // Chunked Upload directly onto external USB library disk
+                post("/api/uploads/init") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val libId = body.optLong("library_id", 0L)
+                    val fileName = body.optString("file_name", "").trim()
+                    val subfolder = body.optString("subfolder", "").trim()
+                    val totalSize = body.optLong("total_size", 0L)
+                    val lib = db.getLibrary(libId)
+                    if (lib == null || fileName.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "Biblioteca o archivo inválido."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val libDir = File(lib.getString("path"))
+                    val cleanSub = subfolder.split('/', '\\').filter { it.isNotBlank() && it != "." && it != ".." }
+                        .joinToString(File.separator) { sanitizeFileName(it) }
+                    val destDir = if (cleanSub.isNotEmpty()) File(libDir, cleanSub) else libDir
+                    try {
+                        destDir.mkdirs()
+                        val finalFile = File(destDir, sanitizeFileName(File(fileName).name))
+                        val tempFile = File(destDir, "${finalFile.name}.gamefin-uploading-${System.currentTimeMillis()}")
+                        tempFile.createNewFile()
+                        val uploadId = UUID.randomUUID().toString()
+                        activeUploads[uploadId] = UploadSession(uploadId, libId, finalFile, tempFile, totalSize)
+                        call.respondJson(
+                            JSONObject().put("upload_id", uploadId).put("final_path", finalFile.absolutePath),
+                            HttpStatusCode.Created
+                        )
+                    } catch (e: Exception) {
+                        call.respondJson(
+                            JSONObject().put("error", "No se puede escribir en el disco: ${e.message}"),
+                            HttpStatusCode.BadRequest
+                        )
+                    }
+                }
+
+                post("/api/uploads/{uploadId}/chunk") {
+                    val uploadId = call.parameters["uploadId"] ?: ""
+                    val session = activeUploads[uploadId]
+                    if (session == null) {
+                        call.respondJson(JSONObject().put("error", "Sesión de subida no encontrada."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    call.receiveMultipart().forEachPart { part ->
+                        if (part is PartData.FileItem) {
+                            part.streamProvider().use { input ->
+                                FileOutputStream(session.tempFile, true).use { out ->
+                                    input.copyTo(out)
+                                }
+                            }
+                        }
+                        part.dispose()
+                    }
+                    session.receivedBytes = session.tempFile.length()
+                    call.respondJson(
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("received_bytes", session.receivedBytes)
+                            put("total_size", session.totalSize)
+                        }
+                    )
+                }
+
+                post("/api/uploads/{uploadId}/complete") {
+                    val uploadId = call.parameters["uploadId"] ?: ""
+                    val session = activeUploads.remove(uploadId)
+                    if (session == null) {
+                        call.respondJson(JSONObject().put("error", "Sesión de subida no encontrada."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    if (session.finalFile.exists()) session.finalFile.delete()
+                    session.tempFile.renameTo(session.finalFile)
+                    val scanResult = runCatching { LibraryScanner.scanLibrary(db, session.libraryId) }.getOrNull()
+                    call.respondJson(
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("final_path", session.finalFile.absolutePath)
+                            put("size_bytes", session.receivedBytes)
+                            if (scanResult != null) put("scanResult", scanResult)
+                        }
+                    )
+                }
+
+                delete("/api/uploads/{uploadId}") {
+                    val uploadId = call.parameters["uploadId"] ?: ""
+                    activeUploads.remove(uploadId)?.tempFile?.delete()
+                    call.respondJson(JSONObject().put("ok", true))
                 }
 
                 // Libraries
@@ -688,6 +923,11 @@ class GameFinHttpServer(
             })
         }
         return out
+    }
+
+    private fun sha256Text(text: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        return md.digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
     }
 
     private suspend fun ApplicationCall.respondJson(json: JSONObject, status: HttpStatusCode = HttpStatusCode.OK) {

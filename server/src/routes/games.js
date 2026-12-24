@@ -4,7 +4,9 @@ import { pipeline } from 'node:stream/promises';
 import { COVERS_DIR } from '../config.js';
 import { getDb } from '../db.js';
 import { searchRawgMetadata, searchSteamMetadata } from '../metadata.js';
+import { detectSavePathsForGame } from '../savePaths.js';
 import { sanitizeFileName } from '../utils/files.js';
+import { getActiveUserId } from './users.js';
 
 function enrichGameRow(row) {
   if (!row) return null;
@@ -23,6 +25,7 @@ function enrichGameRow(row) {
 export default async function gamesRoutes(app) {
   app.get('/api/games', async (req) => {
     const { q = '', library_id, game_type, platform, favorite, sort = 'title' } = req.query || {};
+    const userId = getActiveUserId(req);
     const db = getDb();
 
     const conditions = [];
@@ -46,7 +49,12 @@ export default async function gamesRoutes(app) {
       params.push(platform);
     }
     if (favorite === '1' || favorite === 'true') {
-      conditions.push('g.favorite = 1');
+      if (userId) {
+        conditions.push('EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = ? AND uf.game_id = g.id)');
+        params.push(userId);
+      } else {
+        conditions.push('g.favorite = 1');
+      }
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -58,11 +66,17 @@ export default async function gamesRoutes(app) {
     };
     const orderBy = orderByMap[sort] || orderByMap.title;
 
+    const favSelect = userId
+      ? `EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = ${userId} AND uf.game_id = g.id) AS favorite`
+      : 'g.favorite';
+    const saveFilter = userId ? `AND (s.user_id = ${userId} OR s.user_id IS NULL)` : '';
+
     const rows = db
       .prepare(`
         SELECT g.*,
+               ${favSelect},
                l.name AS library_name,
-               (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id) AS save_count,
+               (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id ${saveFilter}) AS save_count,
                (SELECT COUNT(*) FROM game_files gf WHERE gf.game_id = g.id AND gf.role IN ('dlc', 'patch')) AS dlc_count
         FROM games g
         JOIN libraries l ON l.id = g.library_id
@@ -76,6 +90,7 @@ export default async function gamesRoutes(app) {
 
   app.get('/api/games/:id', async (req, reply) => {
     const id = Number(req.params.id);
+    const userId = getActiveUserId(req);
     const db = getDb();
     const row = db
       .prepare(`
@@ -90,12 +105,25 @@ export default async function gamesRoutes(app) {
       return reply.code(404).send({ error: 'Juego no encontrado.' });
     }
 
+    if (userId) {
+      const uf = db
+        .prepare('SELECT 1 FROM user_favorites WHERE user_id = ? AND game_id = ?')
+        .get(userId, id);
+      row.favorite = uf ? 1 : 0;
+    }
+
     const files = db
       .prepare('SELECT * FROM game_files WHERE game_id = ? ORDER BY id ASC')
       .all(id);
-    const saves = db
-      .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
-      .all(id);
+    const saves = userId
+      ? db
+          .prepare(
+            'SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC'
+          )
+          .all(id, userId)
+      : db
+          .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
+          .all(id);
 
     return {
       game: enrichGameRow(row),
@@ -104,8 +132,19 @@ export default async function gamesRoutes(app) {
     };
   });
 
+  app.get('/api/games/:id/detect-save-path', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) {
+      return reply.code(404).send({ error: 'Juego no encontrado.' });
+    }
+    return { suggestions: detectSavePathsForGame(game) };
+  });
+
   app.patch('/api/games/:id', async (req, reply) => {
     const id = Number(req.params.id);
+    const userId = getActiveUserId(req);
     const db = getDb();
     const existing = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
     if (!existing) {
@@ -130,7 +169,19 @@ export default async function gamesRoutes(app) {
     const values = [];
     const body = req.body || {};
 
+    if (userId && Object.prototype.hasOwnProperty.call(body, 'favorite')) {
+      if (body.favorite) {
+        db.prepare('INSERT OR IGNORE INTO user_favorites (user_id, game_id) VALUES (?, ?)').run(
+          userId,
+          id
+        );
+      } else {
+        db.prepare('DELETE FROM user_favorites WHERE user_id = ? AND game_id = ?').run(userId, id);
+      }
+    }
+
     for (const key of allowed) {
+      if (key === 'favorite' && userId) continue;
       if (Object.prototype.hasOwnProperty.call(body, key)) {
         updates.push(`${key} = ?`);
         if (key === 'favorite') {
@@ -150,6 +201,12 @@ export default async function gamesRoutes(app) {
     }
 
     const updated = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (userId) {
+      const uf = db
+        .prepare('SELECT 1 FROM user_favorites WHERE user_id = ? AND game_id = ?')
+        .get(userId, id);
+      updated.favorite = uf ? 1 : 0;
+    }
     return { game: enrichGameRow(updated) };
   });
 

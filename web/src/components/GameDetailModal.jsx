@@ -55,6 +55,8 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
   const [metadataProvider, setMetadataProvider] = useState('steam');
   const [rawgResults, setRawgResults] = useState([]);
   const [searchingRawg, setSearchingRawg] = useState(false);
+  const [saveSuggestions, setSaveSuggestions] = useState([]);
+  const [detectingSaves, setDetectingSaves] = useState(false);
 
   async function load() {
     setLoading(true);
@@ -737,9 +739,27 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                     </div>
 
                     <div>
-                      <label className="block text-xs text-slate-400 mb-1">
-                        Ruta típica de partidas guardadas (para sincronización rápida)
-                      </label>
+                      <div className="flex items-center justify-between mb-1">
+                        <label className="block text-xs text-slate-400">
+                          Ruta típica de partidas guardadas (para sincronización rápida)
+                        </label>
+                        <button
+                          type="button"
+                          disabled={detectingSaves}
+                          onClick={async () => {
+                            setDetectingSaves(true);
+                            try {
+                              const res = await api.detectSavePath(gameId);
+                              setSaveSuggestions(res.suggestions || []);
+                            } finally {
+                              setDetectingSaves(false);
+                            }
+                          }}
+                          className="text-[11px] font-semibold text-jf-cyan hover:underline"
+                        >
+                          {detectingSaves ? 'Detectando...' : '✨ Detectar ruta automáticamente'}
+                        </button>
+                      </div>
                       <input
                         type="text"
                         value={form.save_path_hint || ''}
@@ -747,6 +767,25 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                         placeholder="Ej: %APPDATA%/MiJuego  ó  %GAME_DIR%/saves"
                         className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
                       />
+                      {saveSuggestions.length > 0 && (
+                        <div className="mt-2 space-y-1">
+                          {saveSuggestions.map((s, idx) => (
+                            <button
+                              key={idx}
+                              type="button"
+                              onClick={() => {
+                                setForm((prev) => ({ ...prev, save_path_hint: s.path }));
+                                setSaveSuggestions([]);
+                                setNotice('Ruta de saves aplicada. Pulsá "Guardar cambios".');
+                              }}
+                              className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-left text-xs transition"
+                            >
+                              <code className="text-emerald-300 truncate">{s.path}</code>
+                              <span className="text-[10px] text-slate-400 shrink-0">{s.note}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       <p className="text-[11px] text-slate-500 mt-1">
                         Variables soportadas automáticamente:{' '}
                         <code className="text-slate-300">%APPDATA%</code>,{' '}

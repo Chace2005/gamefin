@@ -7,41 +7,62 @@ import { SAVES_DIR } from '../config.js';
 import { getDb } from '../db.js';
 import { downloadSaveFromDrive, getDriveConfig, uploadSaveToDrive } from '../driveSync.js';
 import { sanitizeFileName } from '../utils/files.js';
+import { getActiveUserId } from './users.js';
 
 export default async function savesRoutes(app) {
-  // List all recent saves across all games
+  // List all recent saves across all games (scoped to active user profile if set)
   app.get('/api/saves', async (req) => {
     const limit = Math.min(Number(req.query?.limit || 50), 200);
+    const userId = getActiveUserId(req);
     const db = getDb();
-    const saves = db
-      .prepare(`
-        SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
-        FROM saves s
-        JOIN games g ON g.id = s.game_id
-        ORDER BY s.created_at DESC, s.id DESC
-        LIMIT ?
-      `)
-      .all(limit);
+    const saves = userId
+      ? db
+          .prepare(`
+            SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
+            FROM saves s
+            JOIN games g ON g.id = s.game_id
+            WHERE s.user_id = ? OR s.user_id IS NULL
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+          `)
+          .all(userId, limit)
+      : db
+          .prepare(`
+            SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
+            FROM saves s
+            JOIN games g ON g.id = s.game_id
+            ORDER BY s.created_at DESC, s.id DESC
+            LIMIT ?
+          `)
+          .all(limit);
     return { saves };
   });
 
   // List saves for a specific game
   app.get('/api/games/:id/saves', async (req, reply) => {
     const gameId = Number(req.params.id);
+    const userId = getActiveUserId(req);
     const db = getDb();
     const game = db.prepare('SELECT id, title, save_path_hint FROM games WHERE id = ?').get(gameId);
     if (!game) {
       return reply.code(404).send({ error: 'Juego no encontrado.' });
     }
-    const saves = db
-      .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
-      .all(gameId);
+    const saves = userId
+      ? db
+          .prepare(
+            'SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC'
+          )
+          .all(gameId, userId)
+      : db
+          .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
+          .all(gameId);
     return { game, saves };
   });
 
   // Upload a new save snapshot: stores on local disk AND mirrors to Google Drive if configured
   app.post('/api/games/:id/saves', async (req, reply) => {
     const gameId = Number(req.params.id);
+    const userId = getActiveUserId(req);
     const db = getDb();
     const game = db.prepare('SELECT id, title FROM games WHERE id = ?').get(gameId);
     if (!game) {
@@ -115,11 +136,12 @@ export default async function savesRoutes(app) {
 
     const info = db
       .prepare(`
-        INSERT INTO saves (game_id, slot_name, device_name, file_name, stored_path, size_bytes, sha256, notes, drive_file_id, drive_url)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO saves (game_id, user_id, slot_name, device_name, file_name, stored_path, size_bytes, sha256, notes, drive_file_id, drive_url)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         gameId,
+        userId,
         slotName,
         deviceName,
         savedFile.fileName,

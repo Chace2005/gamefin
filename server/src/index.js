@@ -1,9 +1,10 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import cors from '@fastify/cors';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
-import { COVERS_DIR, HOST, PORT, WEB_DIST_DIR, ensureDataDirs } from './config.js';
+import { COVERS_DIR, DATA_DIR, HOST, PORT, WEB_DIST_DIR, ensureDataDirs } from './config.js';
 import { getDb, getSetting, setSetting } from './db.js';
 import { getDriveConfig } from './driveSync.js';
 import { DISCOVERY_PORT, getLocalIpv4, startLanDiscoveryResponder } from './lanDiscovery.js';
@@ -12,6 +13,8 @@ import downloadsRoutes from './routes/downloads.js';
 import gamesRoutes from './routes/games.js';
 import librariesRoutes from './routes/libraries.js';
 import savesRoutes from './routes/saves.js';
+import uploadsRoutes from './routes/uploads.js';
+import usersRoutes from './routes/users.js';
 
 ensureDataDirs();
 getDb();
@@ -107,10 +110,48 @@ app.get('/api/update/check', async (_req, reply) => {
   }
 });
 
+app.get('/api/system/status', async () => {
+  const db = getDb();
+  const libraries = db.prepare('SELECT id, name, path FROM libraries').all();
+  const disks = libraries.map((lib) => {
+    try {
+      const st = fs.statfsSync(lib.path);
+      const total = st.blocks * st.bsize;
+      const free = st.bavail * st.bsize;
+      return { id: lib.id, name: lib.name, path: lib.path, online: true, total_bytes: total, free_bytes: free };
+    } catch {
+      return { id: lib.id, name: lib.name, path: lib.path, online: false, total_bytes: 0, free_bytes: 0 };
+    }
+  });
+
+  let dataDisk = null;
+  try {
+    const st = fs.statfsSync(DATA_DIR);
+    dataDisk = { total_bytes: st.blocks * st.bsize, free_bytes: st.bavail * st.bsize };
+  } catch {
+    // ignore
+  }
+
+  return {
+    platform: process.platform,
+    hostname: os.hostname(),
+    lan_ip: getLocalIpv4(),
+    port: PORT,
+    uptime_seconds: Math.floor(process.uptime()),
+    memory_total_bytes: os.totalmem(),
+    memory_free_bytes: os.freemem(),
+    battery: null,
+    data_disk: dataDisk,
+    disks,
+  };
+});
+
 await app.register(librariesRoutes);
 await app.register(gamesRoutes);
 await app.register(downloadsRoutes);
 await app.register(savesRoutes);
+await app.register(usersRoutes);
+await app.register(uploadsRoutes);
 
 // Serve built React frontend in production / Docker
 if (fs.existsSync(WEB_DIST_DIR)) {

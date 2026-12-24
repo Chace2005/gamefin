@@ -1,17 +1,21 @@
-import { FolderPlus, Gamepad2, Search } from 'lucide-react';
+import { FolderPlus, Gamepad2, Search, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api } from './api.js';
+import { api, getStoredUser, setStoredUser } from './api.js';
 import GameCard from './components/GameCard.jsx';
 import GameDetailModal from './components/GameDetailModal.jsx';
 import LibraryModal from './components/LibraryModal.jsx';
+import ProfileModal from './components/ProfileModal.jsx';
 import SavesView from './components/SavesView.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import Sidebar from './components/Sidebar.jsx';
+import UploadGameModal from './components/UploadGameModal.jsx';
 
 export default function App() {
   const [serverName, setServerName] = useState('GameFin');
+  const [activeUser, setActiveUser] = useState(() => getStoredUser());
   const [libraries, setLibraries] = useState([]);
   const [stats, setStats] = useState(null);
+  const [systemStatus, setSystemStatus] = useState(null);
   const [games, setGames] = useState([]);
   const [loading, setLoading] = useState(true);
   const [scanning, setScanning] = useState(false);
@@ -26,17 +30,21 @@ export default function App() {
   // Modals
   const [selectedGameId, setSelectedGameId] = useState(null);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
+  const [showProfileModal, setShowProfileModal] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const loadMeta = useCallback(async () => {
-    const [libRes, statsRes, settingsRes] = await Promise.all([
+    const [libRes, statsRes, settingsRes, sysRes] = await Promise.all([
       api.getLibraries(),
       api.getStats(),
       api.getSettings(),
+      api.getSystemStatus().catch(() => null),
     ]);
     setLibraries(libRes.libraries || []);
     setStats(statsRes);
     setServerName(settingsRes.server_name || 'GameFin');
+    if (sysRes) setSystemStatus(sysRes);
   }, []);
 
   const loadGames = useCallback(async () => {
@@ -54,10 +62,14 @@ export default function App() {
     } finally {
       setLoading(false);
     }
-  }, [activeView, search, selectedLibraryId, gameType, sort]);
+  }, [activeView, search, selectedLibraryId, gameType, sort, activeUser]);
 
   useEffect(() => {
     loadMeta();
+    const interval = setInterval(() => {
+      api.getSystemStatus().then(setSystemStatus).catch(() => {});
+    }, 30000);
+    return () => clearInterval(interval);
   }, [loadMeta]);
 
   useEffect(() => {
@@ -66,6 +78,11 @@ export default function App() {
     }, 150);
     return () => clearTimeout(timer);
   }, [loadGames]);
+
+  function handleSelectUser(user) {
+    setStoredUser(user);
+    setActiveUser(user);
+  }
 
   async function handleScanAll() {
     setScanning(true);
@@ -89,14 +106,17 @@ export default function App() {
     <div className="min-h-screen flex bg-jf-bg text-slate-100">
       <Sidebar
         serverName={serverName}
+        activeUser={activeUser}
         libraries={libraries}
         stats={stats}
+        systemStatus={systemStatus}
         activeView={activeView}
         selectedLibraryId={selectedLibraryId}
         scanning={scanning}
         onSelectView={setActiveView}
         onSelectLibrary={setSelectedLibraryId}
         onOpenLibraryModal={() => setShowLibraryModal(true)}
+        onOpenProfileModal={() => setShowProfileModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
         onScanAll={handleScanAll}
       />
@@ -106,7 +126,7 @@ export default function App() {
         <header className="sticky top-0 z-20 px-6 py-4 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-3">
           {activeView !== 'saves' ? (
             <>
-              <div className="relative flex-1 min-w-[220px] max-w-md">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -143,16 +163,29 @@ export default function App() {
           ) : (
             <div className="flex-1 text-sm text-slate-400">
               Centro de copias de seguridad de progreso
+              {activeUser ? ` — Perfil: ${activeUser.name}` : ''}
             </div>
           )}
 
-          <button
-            onClick={() => setShowLibraryModal(true)}
-            className="ml-auto inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-md shadow-jf-cyan/15"
-          >
-            <FolderPlus className="w-4 h-4" />
-            <span className="hidden sm:inline">Bibliotecas</span>
-          </button>
+          <div className="ml-auto flex items-center gap-2">
+            {libraries.length > 0 && (
+              <button
+                onClick={() => setShowUploadModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-jf-card hover:bg-jf-border border border-jf-border text-sm font-medium text-slate-100 transition"
+                title="Subir juego, portable, DLC o ROM directo al disco externo por red local"
+              >
+                <Upload className="w-4 h-4 text-emerald-400" />
+                <span className="hidden sm:inline">Subir Juego/DLC</span>
+              </button>
+            )}
+            <button
+              onClick={() => setShowLibraryModal(true)}
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-md shadow-jf-cyan/15"
+            >
+              <FolderPlus className="w-4 h-4" />
+              <span className="hidden sm:inline">Bibliotecas</span>
+            </button>
+          </div>
         </header>
 
         {/* Main content */}
@@ -255,10 +288,33 @@ export default function App() {
         />
       )}
 
+      {showProfileModal && (
+        <ProfileModal
+          activeUser={activeUser}
+          onSelectUser={handleSelectUser}
+          onClose={() => setShowProfileModal(false)}
+        />
+      )}
+
+      {showUploadModal && (
+        <UploadGameModal
+          libraries={libraries}
+          onClose={() => setShowUploadModal(false)}
+          onUploaded={() => {
+            loadMeta();
+            loadGames();
+          }}
+        />
+      )}
+
       {showSettingsModal && (
         <SettingsModal
           onClose={() => setShowSettingsModal(false)}
-          onSaved={(newName) => setServerName(newName)}
+          onSaved={(newName) => {
+            setServerName(newName);
+            loadMeta();
+            loadGames();
+          }}
         />
       )}
     </div>

@@ -76,18 +76,36 @@ export function getDb() {
       value TEXT NOT NULL DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE,
+      pin_hash TEXT NOT NULL DEFAULT '',
+      avatar_color TEXT NOT NULL DEFAULT '#00a4dc',
+      is_admin INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS user_favorites (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      game_id INTEGER NOT NULL REFERENCES games(id) ON DELETE CASCADE,
+      PRIMARY KEY (user_id, game_id)
+    );
+
     CREATE INDEX IF NOT EXISTS idx_games_library ON games(library_id);
     CREATE INDEX IF NOT EXISTS idx_game_files_game ON game_files(game_id);
     CREATE INDEX IF NOT EXISTS idx_saves_game ON saves(game_id);
   `);
 
-  // Safe migration for existing databases created in v0.1.0
+  // Safe migrations for existing databases
   const saveCols = db.prepare('PRAGMA table_info(saves)').all().map((c) => c.name);
   if (!saveCols.includes('drive_file_id')) {
     db.exec("ALTER TABLE saves ADD COLUMN drive_file_id TEXT DEFAULT '';");
   }
   if (!saveCols.includes('drive_url')) {
     db.exec("ALTER TABLE saves ADD COLUMN drive_url TEXT DEFAULT '';");
+  }
+  if (!saveCols.includes('user_id')) {
+    db.exec('ALTER TABLE saves ADD COLUMN user_id INTEGER REFERENCES users(id) ON DELETE SET NULL;');
   }
 
   dbInstance = db;

@@ -10,7 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 object GitHubUpdater {
-    const val CURRENT_VERSION = "0.2.0"
+    const val CURRENT_VERSION = "0.3.0"
     const val DEFAULT_REPO = "Chace2005/gamefin"
 
     data class UpdateInfo(

@@ -1,6 +1,6 @@
 {
   "name": "gamefin",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "Servidor local de copias de seguridad, instalación de juegos y partidas guardadas estilo Jellyfin",
   "scripts": {
@@ -8,6 +8,7 @@
     "dev:server": "npm --prefix server run dev",
     "dev:web": "npm --prefix web run dev",
     "build:web": "npm --prefix web run build",
+    "launcher": "node launcher/gamefin-launcher.mjs",
     "start": "npm --prefix server start"
   }
 }
