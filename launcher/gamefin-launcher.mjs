@@ -533,6 +533,28 @@ const HTML_UI = `<!doctype html>
       filter: brightness(1.03);
       z-index: 4;
     }
+    .carousel.reordering .tile:not(.dragging) {
+      opacity: 0.92;
+      filter: brightness(0.95);
+    }
+    .tile.dragging {
+      transform: translateY(-18px) scale(1.09) rotate(1.6deg) !important;
+      opacity: 0.96 !important;
+      z-index: 20 !important;
+      filter: brightness(1.08) drop-shadow(0 24px 36px rgba(6, 182, 212, 0.45)) !important;
+    }
+    .tile.dragging .tile-inner {
+      outline: 3px dashed var(--hyb-cyan);
+      outline-offset: -3px;
+    }
+    @keyframes tile-settle {
+      0%   { transform: translateY(-14px) scale(1.08); }
+      60%  { transform: translateY(-6px) scale(1.03); }
+      100% { transform: translateY(-10px) scale(1.06); }
+    }
+    .tile.just-moved {
+      animation: tile-settle 320ms cubic-bezier(.22,1,.36,1);
+    }
     .tile-pill.other-pc {
       background: rgba(99, 102, 241, 0.88);
       border-color: rgba(199, 210, 254, 0.5);
@@ -1007,6 +1029,7 @@ const HTML_UI = `<!doctype html>
             <option value="playtime">Orden: Más jugados</option>
             <option value="platform">Orden: Plataforma</option>
           </select>
+          <button id="btnReorderMode" class="tb-pill" onclick="toggleTouchReorderMode()" title="Activar modo arrastrar con el dedo en pantalla táctil">✋ Ordenar</button>
           <button id="btnMoveLeft" class="tb-pill" onclick="moveFocusedGame(-1)" title="Mover juego a la izquierda">◀</button>
           <button id="btnMoveRight" class="tb-pill" onclick="moveFocusedGame(1)" title="Mover juego a la derecha">▶</button>
           <button class="tb-pill" id="ratioPoster" onclick="setTileRatio('poster')" title="Carátula rectangular 2:3">▯ 2:3</button>
@@ -1706,50 +1729,195 @@ const HTML_UI = `<!doctype html>
       syncToolbarUi();
     }
 
-    function moveFocusedGame(dir) {
-      if (!state.games.length) return;
+    let touchReorderMode = false;
+    function toggleTouchReorderMode() {
+      touchReorderMode = !touchReorderMode;
+      if (touchReorderMode && state.homeSort !== 'manual') {
+        state.homeSort = 'manual';
+        localStorage.setItem('gamefin_home_sort', 'manual');
+        applyFilterAndSort();
+        renderCarousel();
+      }
+      const btn = document.getElementById('btnReorderMode');
+      if (btn) {
+        btn.classList.toggle('active', touchReorderMode);
+        btn.textContent = touchReorderMode ? '✓ Listo' : '✋ Ordenar';
+      }
+      const row = document.getElementById('carousel');
+      if (row) row.classList.toggle('reordering', touchReorderMode);
+    }
+
+    function persistCurrentOrder() {
+      const order = state.games.map((g) => String(g.id));
+      const inOrder = new Set(order);
+      for (const g of state.allGames || []) {
+        if (!inOrder.has(String(g.id))) order.push(String(g.id));
+      }
+      state.customOrder = order;
+      localStorage.setItem('gamefin_custom_order', JSON.stringify(order));
+    }
+
+    // FLIP animation: smoothly slides every neighboring cover into its new slot in real time!
+    function flipReorderTile(fromIdx, toIdx, persist = true, animateSettle = false) {
+      if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= state.games.length || toIdx >= state.games.length) {
+        return;
+      }
       if (state.homeSort !== 'manual') {
         state.homeSort = 'manual';
         localStorage.setItem('gamefin_home_sort', 'manual');
+        syncToolbarUi();
       }
-      const order = state.games.map((g) => String(g.id));
+      const row = document.getElementById('carousel');
+      const tiles = row ? Array.from(row.querySelectorAll('.tile')) : [];
+      if (tiles.length !== state.games.length) {
+        const [movedGame] = state.games.splice(fromIdx, 1);
+        state.games.splice(toIdx, 0, movedGame);
+        state.selectedIndex = toIdx;
+        if (persist) persistCurrentOrder();
+        renderCarousel();
+        return;
+      }
+
+      // 1. FIRST: measure current left position of every tile
+      const firstLeft = new Map();
+      tiles.forEach((el) => firstLeft.set(el.dataset.gid, el.getBoundingClientRect().left));
+
+      // 2. Move in state.games AND move DOM node in-place (zero innerHTML rebuild!)
+      const [movedGame] = state.games.splice(fromIdx, 1);
+      state.games.splice(toIdx, 0, movedGame);
+      const movedEl = tiles[fromIdx];
+      const refEl = toIdx < fromIdx ? tiles[toIdx] : tiles[toIdx].nextSibling;
+      row.insertBefore(movedEl, refEl);
+
+      // Update data-idx and active class on all tiles
+      const updatedTiles = Array.from(row.querySelectorAll('.tile'));
+      updatedTiles.forEach((el, i) => {
+        el.dataset.idx = String(i);
+        el.classList.toggle('active', i === toIdx);
+      });
+      state.selectedIndex = toIdx;
+
+      // 3. LAST + INVERT + PLAY: slide every displaced cover smoothly
+      updatedTiles.forEach((el) => {
+        const prev = firstLeft.get(el.dataset.gid);
+        if (prev == null) return;
+        const curr = el.getBoundingClientRect().left;
+        const dx = prev - curr;
+        if (Math.abs(dx) > 0.5) {
+          el.style.transition = 'none';
+          el.style.transform = \`translateX(\${dx}px) \${el.classList.contains('active') ? 'translateY(-10px) scale(1.06)' : 'scale(0.92)'}\`;
+        }
+      });
+      void row.offsetWidth; // force reflow
+      updatedTiles.forEach((el) => {
+        el.style.transition = '';
+        el.style.transform = '';
+      });
+
+      if (animateSettle) {
+        movedEl.classList.remove('just-moved');
+        void movedEl.offsetWidth;
+        movedEl.classList.add('just-moved');
+        setTimeout(() => movedEl.classList.remove('just-moved'), 360);
+      }
+
+      playTone(540, 0.03, 0.035);
+      if (persist) persistCurrentOrder();
+      updateFocusedUi(false);
+    }
+
+    function moveFocusedGame(dir) {
+      if (!state.games.length) return;
       const idx = state.selectedIndex;
       const target = idx + dir;
-      if (target < 0 || target >= order.length) return;
-      const tmp = order[idx];
-      order[idx] = order[target];
-      order[target] = tmp;
-      // Preserve any hidden games at end
-      const inOrder = new Set(order);
-      for (const g of state.allGames || []) {
-        if (!inOrder.has(String(g.id))) order.push(String(g.id));
-      }
-      state.customOrder = order;
-      localStorage.setItem('gamefin_custom_order', JSON.stringify(order));
-      applyFilterAndSort();
-      state.selectedIndex = target;
-      renderCarousel();
+      if (target < 0 || target >= state.games.length) return;
+      flipReorderTile(idx, target, true, true);
     }
 
     let dragFromIdx = null;
-    function onTileDragStart(idx) { dragFromIdx = idx; }
-    function onTileDrop(targetIdx) {
-      if (dragFromIdx == null || dragFromIdx === targetIdx) return;
-      state.homeSort = 'manual';
-      localStorage.setItem('gamefin_home_sort', 'manual');
-      const order = state.games.map((g) => String(g.id));
-      const [moved] = order.splice(dragFromIdx, 1);
-      order.splice(targetIdx, 0, moved);
-      const inOrder = new Set(order);
-      for (const g of state.allGames || []) {
-        if (!inOrder.has(String(g.id))) order.push(String(g.id));
+    let lastSwapAt = 0;
+
+    function onTileDragStart(e, el) {
+      const idx = Number(el.dataset.idx);
+      dragFromIdx = idx;
+      state.selectedIndex = idx;
+      el.classList.add('dragging');
+      const row = document.getElementById('carousel');
+      if (row) row.classList.add('reordering');
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        try { e.dataTransfer.setData('text/plain', String(idx)); } catch {}
       }
-      state.customOrder = order;
-      localStorage.setItem('gamefin_custom_order', JSON.stringify(order));
-      dragFromIdx = null;
-      applyFilterAndSort();
-      state.selectedIndex = targetIdx;
-      renderCarousel();
+    }
+
+    function onTileDragOver(e, el) {
+      e.preventDefault();
+      if (dragFromIdx == null) return;
+      const targetIdx = Number(el.dataset.idx);
+      if (Number.isNaN(targetIdx) || targetIdx === dragFromIdx) return;
+      const now = Date.now();
+      if (now - lastSwapAt < 110) return;
+      lastSwapAt = now;
+      // Live real-time preview: slide neighbors aside immediately as you hover!
+      flipReorderTile(dragFromIdx, targetIdx, false, false);
+      dragFromIdx = targetIdx;
+    }
+
+    function onTileDragEnd(el) {
+      if (el) el.classList.remove('dragging');
+      const row = document.getElementById('carousel');
+      if (row && !touchReorderMode) row.classList.remove('reordering');
+      if (dragFromIdx != null) {
+        persistCurrentOrder();
+        const settled = row?.querySelector(\`.tile[data-idx="\${dragFromIdx}"]\`);
+        if (settled) {
+          settled.classList.add('just-moved');
+          setTimeout(() => settled.classList.remove('just-moved'), 360);
+        }
+        dragFromIdx = null;
+      }
+    }
+
+    // Touch drag real-time reorder for Bazzite handheld touchscreen
+    let touchDragIdx = null;
+    function onTileTouchStart(e, el) {
+      if (!touchReorderMode) return;
+      touchDragIdx = Number(el.dataset.idx);
+      state.selectedIndex = touchDragIdx;
+      el.classList.add('dragging');
+    }
+    function onTileTouchMove(e) {
+      if (!touchReorderMode || touchDragIdx == null || !e.touches?.[0]) return;
+      e.preventDefault();
+      const t = e.touches[0];
+      const row = document.getElementById('carousel');
+      if (!row) return;
+      const tiles = Array.from(row.querySelectorAll('.tile'));
+      for (const tile of tiles) {
+        const r = tile.getBoundingClientRect();
+        if (t.clientX >= r.left && t.clientX <= r.right) {
+          const targetIdx = Number(tile.dataset.idx);
+          const now = Date.now();
+          if (targetIdx !== touchDragIdx && now - lastSwapAt >= 120) {
+            lastSwapAt = now;
+            flipReorderTile(touchDragIdx, targetIdx, false, false);
+            touchDragIdx = targetIdx;
+          }
+          break;
+        }
+      }
+    }
+    function onTileTouchEnd() {
+      if (touchDragIdx == null) return;
+      const row = document.getElementById('carousel');
+      row?.querySelectorAll('.tile.dragging').forEach((el) => el.classList.remove('dragging'));
+      persistCurrentOrder();
+      const settled = row?.querySelector(\`.tile[data-idx="\${touchDragIdx}"]\`);
+      if (settled) {
+        settled.classList.add('just-moved');
+        setTimeout(() => settled.classList.remove('just-moved'), 360);
+      }
+      touchDragIdx = null;
     }
 
     async function loadGames() {
@@ -1919,13 +2087,19 @@ const HTML_UI = `<!doctype html>
           : '☁ ' + escHtml((g.game_type || 'PC').toUpperCase());
 
         return \`
-          <div class="tile \${isSel ? 'active' : ''}" data-idx="\${idx}" draggable="true"
-               ondragstart="onTileDragStart(\${idx})" ondragover="event.preventDefault()" ondrop="onTileDrop(\${idx})"
-               onclick="onTileClick(\${idx})"
-               oncontextmenu="event.preventDefault();openGameOptions(\${idx})"
-               onmouseenter="if(\${idx}!==state.selectedIndex)selectIndex(\${idx})">
+          <div class="tile \${isSel ? 'active' : ''}" data-idx="\${idx}" data-gid="\${g.id}" draggable="true"
+               ondragstart="onTileDragStart(event, this)"
+               ondragover="onTileDragOver(event, this)"
+               ondragend="onTileDragEnd(this)"
+               ondrop="event.preventDefault();onTileDragEnd(this)"
+               ontouchstart="onTileTouchStart(event, this)"
+               ontouchmove="onTileTouchMove(event)"
+               ontouchend="onTileTouchEnd()"
+               onclick="if(!touchReorderMode)onTileClick(Number(this.dataset.idx))"
+               oncontextmenu="event.preventDefault();openGameOptions(Number(this.dataset.idx))"
+               onmouseenter="if(dragFromIdx==null && Number(this.dataset.idx)!==state.selectedIndex)selectIndex(Number(this.dataset.idx))">
             <div class="tile-inner">
-              \${cover ? \`<img src="\${cover}" loading="lazy" alt="" />\` : \`<div class="tile-fallback">\${escHtml(g.title)}</div>\`}
+              \${cover ? \`<img src="\${cover}" loading="lazy" alt="" draggable="false" />\` : \`<div class="tile-fallback">\${escHtml(g.title)}</div>\`}
               <span class="tile-pill \${pillClass}">\${pillText}</span>
               \${dl ? \`
                 <div class="tile-download-bar">
