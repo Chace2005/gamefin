@@ -29,6 +29,8 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
+const LAUNCHER_VERSION = '0.10.3';
+const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
@@ -1028,6 +1030,7 @@ const HTML_UI = `<!doctype html>
       </div>
 
       <div class="status-bar">
+        <button id="updateBadgeBtn" class="tb-pill" style="display:none;background:linear-gradient(135deg,#059669,#00a4dc);color:#fff;font-weight:700" onclick="openModal('serverModal')" title="Nueva actualización de GameFin Duo disponible">⬆ Actualizar</button>
         <span id="tabletBattery" class="battery-box" style="display:none"></span>
         <span class="status-chip" title="Conexión en Red Local (LAN)">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><circle cx="12" cy="20" r="1"/></svg>
@@ -1326,6 +1329,14 @@ const HTML_UI = `<!doctype html>
             <button class="action-btn" onclick="saveDefaultInstallDir()">💾 Guardar</button>
           </div>
           <div id="defaultInstallDirMsg" style="font-size:12px;color:#34d399"></div>
+        </div>
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">🔄 Actualizador automático (Windows / Bazzite)</strong>
+          <div id="launcherUpdateStatus" style="font-size:12px;color:var(--hyb-muted)">Versión instalada: v${LAUNCHER_VERSION}</div>
+          <div class="field-row" style="flex-wrap:wrap">
+            <button id="btnCheckLauncherUpdate" class="action-btn sec" onclick="checkLauncherUpdate(false)">🔍 Buscar actualización</button>
+            <button id="btnApplyLauncherUpdate" class="action-btn" style="display:none;background:linear-gradient(135deg,#059669,#00a4dc)" onclick="applyLauncherUpdate()">⬇ Descargar y actualizar ahora</button>
+          </div>
         </div>
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
           <strong style="font-size:13px;color:var(--hyb-fg)">🎮 Steam Gaming Mode (Bazzite / SteamOS)</strong>
@@ -1658,8 +1669,78 @@ const HTML_UI = `<!doctype html>
       const defDirEl = document.getElementById('defaultInstallDirInput');
       if (defDirEl) defDirEl.value = state.installDir;
       renderEmulators();
+      checkLauncherUpdate(true);
       if (state.server || state.tailscaleServer) await loadGames();
       else await discoverLan();
+    }
+
+    let pendingLauncherUpdate = null;
+    async function checkLauncherUpdate(silent = false) {
+      const st = document.getElementById('launcherUpdateStatus');
+      const applyBtn = document.getElementById('btnApplyLauncherUpdate');
+      const badge = document.getElementById('updateBadgeBtn');
+      if (!silent && st) {
+        st.style.color = 'var(--hyb-muted)';
+        st.textContent = '🔍 Consultando GitHub Releases...';
+      }
+      try {
+        const res = await api('/launcher/api/update/check');
+        if (res.error) {
+          if (!silent && st) { st.style.color = '#fca5a5'; st.textContent = '✖ ' + res.error; }
+          return;
+        }
+        pendingLauncherUpdate = res;
+        if (res.updateAvailable && res.downloadUrl) {
+          if (st) {
+            st.style.color = '#34d399';
+            st.textContent = '✨ Nueva versión disponible: v' + res.latestVersion + ' (instalada: v' + res.currentVersion + ')';
+          }
+          if (applyBtn) {
+            applyBtn.style.display = 'inline-flex';
+            applyBtn.textContent = '⬇ Actualizar a v' + res.latestVersion;
+          }
+          if (badge) {
+            badge.style.display = 'inline-flex';
+            badge.textContent = '⬆ v' + res.latestVersion;
+          }
+        } else if (res.updateAvailable) {
+          if (st) {
+            st.style.color = '#fbbf24';
+            st.textContent = '⏳ Nueva versión v' + res.latestVersion + ' publicada, pero el paquete aún se está compilando en GitHub. Probá en 1 min.';
+          }
+          if (applyBtn) applyBtn.style.display = 'none';
+        } else {
+          if (st) {
+            st.style.color = '#34d399';
+            st.textContent = '✓ Estás al día (v' + res.currentVersion + ')';
+          }
+          if (applyBtn) applyBtn.style.display = 'none';
+          if (badge) badge.style.display = 'none';
+        }
+      } catch (err) {
+        if (!silent && st) { st.style.color = '#fca5a5'; st.textContent = '✖ Error consultando GitHub: ' + err.message; }
+      }
+    }
+
+    async function applyLauncherUpdate() {
+      const info = pendingLauncherUpdate;
+      if (!info || !info.downloadUrl) return;
+      if (!confirm('¿Descargar e instalar GameFin Duo v' + info.latestVersion + ' ahora?\\n\\nGameFin se reiniciará automáticamente al terminar.')) return;
+      const res = await api('/launcher/api/update/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ downloadUrl: info.downloadUrl, latestVersion: info.latestVersion, assetName: info.assetName }),
+      });
+      if (res.error) {
+        const st = document.getElementById('launcherUpdateStatus');
+        if (st) { st.style.color = '#fca5a5'; st.textContent = '✖ ' + res.error; }
+        return;
+      }
+      state.activeTask = res.task;
+      document.getElementById('taskTitle').textContent = '🔄 Actualizando GameFin Duo a v' + info.latestVersion;
+      closeModals();
+      openModal('taskModal');
+      pollTask();
     }
 
     async function pickFolderInto(inputId, msgId) {
@@ -3592,6 +3673,180 @@ function startPackZipTask(gameId, rawOutputDir, storeOnly = false) {
   return { task };
 }
 
+function compareSemver(a, b) {
+  const pa = String(a || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '').replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+async function checkLauncherGitHubUpdate() {
+  const r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+    headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'GameFin-Duo-Updater' },
+    signal: AbortSignal.timeout(10000),
+  });
+  if (!r.ok) throw new Error(`GitHub devolvió HTTP ${r.status}`);
+  const data = await r.json();
+  const latestVersion = String(data.tag_name || '').replace(/^v/i, '').trim() || LAUNCHER_VERSION;
+  const assets = Array.isArray(data.assets) ? data.assets : [];
+
+  let asset = null;
+  if (process.platform === 'win32') {
+    asset = assets.find((a) => /windows.*portable.*\.zip$/i.test(a.name || ''))
+      || assets.find((a) => /\.zip$/i.test(a.name || ''));
+  } else if (process.platform === 'linux') {
+    asset = assets.find((a) => /\.AppImage$/i.test(a.name || ''));
+  }
+
+  return {
+    currentVersion: LAUNCHER_VERSION,
+    latestVersion,
+    updateAvailable: compareSemver(latestVersion, LAUNCHER_VERSION) > 0,
+    releaseUrl: data.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+    downloadUrl: asset?.browser_download_url || '',
+    assetName: asset?.name || '',
+    platform: process.platform,
+  };
+}
+
+function startSelfUpdateTask(downloadUrl, latestVersion, assetName) {
+  if (!downloadUrl) return { error: 'No hay archivo de descarga disponible para esta plataforma.' };
+  if (process.platform === 'linux' && !process.env.APPIMAGE) {
+    return { error: `No estás ejecutando desde AppImage. Descargá v${latestVersion} desde GitHub Releases.` };
+  }
+
+  const taskId = `selfupdate_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'self-update',
+    gameId: latestVersion || 'update',
+    status: 'running',
+    logs: [
+      `🔄 Descargando GameFin Duo v${latestVersion || ''} (${assetName || process.platform})...`,
+      downloadUrl,
+    ],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '',
+    totalText: '',
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      const tmpDir = path.join(os.tmpdir(), `gamefin-update-${Date.now()}`);
+      await fs.promises.mkdir(tmpDir, { recursive: true });
+      const dlFile = path.join(tmpDir, assetName || (process.platform === 'win32' ? 'GameFin-Duo-Windows.zip' : 'GameFin-Duo.AppImage'));
+
+      const resp = await fetch(downloadUrl, {
+        headers: { 'User-Agent': 'GameFin-Duo-Updater' },
+        redirect: 'follow',
+      });
+      if (!resp.ok || !resp.body) throw new Error(`Descarga falló (HTTP ${resp.status})`);
+      const totalBytes = Number(resp.headers.get('content-length') || 0);
+      if (totalBytes > 0) task.totalText = fmtBytesNode(totalBytes);
+
+      const ws = fs.createWriteStream(dlFile);
+      let received = 0;
+      let lastPct = -1;
+      for await (const chunk of resp.body) {
+        ws.write(chunk);
+        received += chunk.length;
+        task.downloadedText = fmtBytesNode(received);
+        if (totalBytes > 0) {
+          const pct = Math.min(85, Math.round((received / totalBytes) * 85));
+          task.percent = Math.max(1, pct);
+          if (pct >= lastPct + 15) {
+            lastPct = pct;
+            task.logs.push(`Descargando: ${task.downloadedText} / ${task.totalText} (${pct}%)`);
+          }
+        }
+      }
+      await new Promise((resolve, reject) => {
+        ws.end(() => resolve());
+        ws.on('error', reject);
+      });
+      task.logs.push(`✓ Descarga completada (${fmtBytesNode(received)}).`);
+
+      if (process.platform === 'win32') {
+        const extractDir = path.join(tmpDir, 'extracted');
+        await fs.promises.mkdir(extractDir, { recursive: true });
+        task.percent = 90;
+        task.logs.push('📦 Extrayendo actualización...');
+        let ex = await runCommandCapture('tar', ['-xf', dlFile, '-C', extractDir], 120000);
+        if (ex.code !== 0) {
+          const escZip = dlFile.replace(/'/g, "''");
+          const escOut = extractDir.replace(/'/g, "''");
+          ex = await runCommandCapture('powershell.exe', ['-NoProfile', '-Command', `Expand-Archive -Path '${escZip}' -DestinationPath '${escOut}' -Force`], 120000);
+          if (ex.code !== 0) throw new Error(`Error extrayendo ZIP: ${ex.stderr}`);
+        }
+
+        const appRoot = path.resolve(__dirname, '..');
+        const applyPs1 = path.join(tmpDir, 'apply-update.ps1');
+        const escSrc = extractDir.replace(/'/g, "''");
+        const escDst = appRoot.replace(/'/g, "''");
+        const escTmp = tmpDir.replace(/'/g, "''");
+        const psScript = [
+          'Start-Sleep -Milliseconds 1500',
+          `try { Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue } catch {}`,
+          'Start-Sleep -Milliseconds 600',
+          `$src = '${escSrc}'`,
+          `$dst = '${escDst}'`,
+          'Copy-Item -Path "$src\\*" -Destination $dst -Recurse -Force',
+          `$exe = Join-Path $dst 'GameFin-Duo.exe'`,
+          'if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dst } else { Start-Process -FilePath (Join-Path $dst "GameFin-Duo.vbs") -WorkingDirectory $dst }',
+          `try { Remove-Item -Recurse -Force '${escTmp}' -ErrorAction SilentlyContinue } catch {}`,
+        ].join('\r\n');
+        await fs.promises.writeFile(applyPs1, psScript, 'utf8');
+
+        task.percent = 100;
+        task.exitCode = 0;
+        task.status = 'done';
+        task.logs.push('✓ Aplicando actualización y reiniciando GameFin Duo...');
+
+        spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', applyPs1], {
+          detached: true,
+          stdio: 'ignore',
+        }).unref();
+
+        setTimeout(() => process.exit(0), 1200);
+      } else {
+        // Linux / Bazzite AppImage atomic swap + relaunch
+        const currentAppImage = path.resolve(process.env.APPIMAGE);
+        const stagedPath = `${currentAppImage}.new`;
+        task.percent = 92;
+        task.logs.push(`📦 Reemplazando AppImage en: ${currentAppImage}`);
+        await fs.promises.copyFile(dlFile, stagedPath);
+        await fs.promises.chmod(stagedPath, 0o755);
+        await fs.promises.rename(stagedPath, currentAppImage);
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+
+        task.percent = 100;
+        task.exitCode = 0;
+        task.status = 'done';
+        task.logs.push(`✓ Actualizado a v${latestVersion}. Reiniciando GameFin Duo...`);
+
+        const escApp = currentAppImage.replace(/'/g, "'\\''");
+        spawn('bash', ['-c', `sleep 1.2 && exec '${escApp}'`], {
+          detached: true,
+          stdio: 'ignore',
+        }).unref();
+
+        setTimeout(() => process.exit(0), 1000);
+      }
+    } catch (err) {
+      task.exitCode = 1;
+      task.status = 'error';
+      task.logs.push(`✖ Error actualizando: ${err.message}`);
+    }
+  })();
+
+  return { task };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -3604,6 +3859,19 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
       res.end(HTML_UI);
       return;
+    }
+    if (url.pathname === '/launcher/api/update/check') {
+      try {
+        return json(await checkLauncherGitHubUpdate());
+      } catch (err) {
+        return json({ error: err.message }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/update/apply' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = startSelfUpdateTask(body.downloadUrl, body.latestVersion, body.assetName);
+      if (r.error) return json({ error: r.error }, 400);
+      return json({ ok: true, task: r.task });
     }
     if (url.pathname === '/launcher/api/state') {
       const cfg = readJson(CONFIG_PATH, {});
