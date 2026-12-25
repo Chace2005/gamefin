@@ -36,8 +36,8 @@ export const INSTALLER_EXTS = new Set(['.exe', '.msi', '.bat', '.sh', '.appimage
 export const ISO_EXTS = new Set(['.iso', '.mdf', '.nrg', '.img', '.bin']);
 export const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 
-const DLC_REGEX = /\b(dlc|expansion|season[\s._-]?pass|bonus|soundtrack|ost)\b/i;
-const PATCH_REGEX = /\b(patch|update|hotfix|fix|crack|v\d+\.\d+)\b/i;
+const DLC_REGEX = /\b(dlcs?|expansions?|season[\s._-]?pass|bonus|soundtrack|ost)\b/i;
+const PATCH_REGEX = /\b(patch(?:es)?|updates?|hotfix(?:es)?|fix(?:es)?|crack|v\d+\.\d+)\b/i;
 const SETUP_REGEX = /\b(setup|install|installer|autorun|repack)\b/i;
 
 export function classifyFileRole(relPath, fileName, ext, libraryKind = 'mixed') {
@@ -45,7 +45,7 @@ export function classifyFileRole(relPath, fileName, ext, libraryKind = 'mixed') 
   const combined = `${relPath}/${fileName}`;
 
   if (DLC_REGEX.test(combined)) return 'dlc';
-  if (PATCH_REGEX.test(combined) && (INSTALLER_EXTS.has(lowerExt) || ARCHIVE_EXTS.has(lowerExt))) {
+  if (PATCH_REGEX.test(combined) && (INSTALLER_EXTS.has(lowerExt) || ARCHIVE_EXTS.has(lowerExt) || ISO_EXTS.has(lowerExt))) {
     return 'patch';
   }
   if (ROM_EXT_MAP[lowerExt]) return 'rom';

@@ -1480,8 +1480,9 @@ const HTML_UI = `<!doctype html>
         </div>
 
         <div id="optInstallLocationSection" style="display:none;border-top:1px solid var(--hyb-separator);padding-top:12px;flex-direction:column;gap:8px">
-          <strong style="font-size:13px;color:var(--hyb-cyan)">📦 Carpeta de instalación / Mover juego</strong>
+          <strong style="font-size:13px;color:var(--hyb-cyan)">📦 Carpeta de instalación / ISO / Updates / Mover</strong>
           <div id="optCurrentInstallPath" style="font-size:12px;color:var(--hyb-muted);font-family:monospace;word-break:break-all"></div>
+          <div id="optExtrasBar" class="field-row" style="flex-wrap:wrap"></div>
           <div class="field-row">
             <input id="optMoveTargetInput" type="text" placeholder="Nueva carpeta destino (ej: D:\Juegos o /run/media/.../Games)" />
             <button class="action-btn sec" onclick="browseMoveTargetDir()">📂 Elegir...</button>
@@ -2537,9 +2538,59 @@ const HTML_UI = `<!doctype html>
             instEntry.store === 'Steam'
               ? 'ℹ Nota: este juego es de Steam; si lo movés acá, recordá actualizar la biblioteca de Steam si hace falta.'
               : 'Elegí la carpeta padre destino (se moverá la carpeta completa y se actualizará el acceso automáticamente).';
+          loadInstallExtras(g.id, instEntry.dir);
         }
       }
       openModal('gameOptionsModal');
+    }
+
+    async function loadInstallExtras(gameId, baseDir) {
+      const bar = document.getElementById('optExtrasBar');
+      if (!bar) return;
+      window._optExtrasPaths = { root: baseDir };
+      bar.innerHTML = '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>';
+      try {
+        const res = await api('/launcher/api/install-extras/' + gameId);
+        const btns = ['<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>'];
+        const isos = res.isos || [];
+        isos.slice(0, 2).forEach((iso, idx) => {
+          const key = 'iso_' + idx;
+          window._optExtrasPaths[key] = iso.path;
+          const label = isos.length === 1 ? '💿 Montar ISO' : ('💿 Montar ' + escHtml(iso.name));
+          btns.push('<button class="action-btn" onclick="mountLocalIso(window._optExtrasPaths[\\'' + key + '\\'])" title="' + escHtml(iso.name) + '">' + label + '</button>');
+        });
+        const extras = res.subfolders || [];
+        extras.forEach((sf, idx) => {
+          const key = 'sub_' + idx;
+          window._optExtrasPaths[key] = sf.path;
+          const icon = sf.kind === 'dlc' ? '🎁' : '🔄';
+          btns.push('<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths[\\'' + key + '\\'])">' + icon + ' Abrir ' + escHtml(sf.name) + '</button>');
+        });
+        bar.innerHTML = btns.join('');
+      } catch {}
+    }
+
+    async function openLocalFolder(targetPath) {
+      if (!targetPath) return;
+      const msg = document.getElementById('optMoveMsg');
+      const res = await api('/launcher/api/open-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: targetPath }),
+      });
+      if (msg) msg.textContent = res.error ? ('✖ ' + res.error) : ('✓ Abriendo carpeta: ' + targetPath);
+    }
+
+    async function mountLocalIso(isoPath) {
+      if (!isoPath) return;
+      const msg = document.getElementById('optMoveMsg');
+      if (msg) msg.textContent = '💿 Montando imagen ISO...';
+      const res = await api('/launcher/api/mount-iso', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: isoPath }),
+      });
+      if (msg) msg.textContent = res.error ? ('✖ ' + res.error) : ('✓ ' + (res.message || 'ISO montada correctamente.'));
     }
 
     function moveOptionGame(dir) {
@@ -3307,6 +3358,93 @@ function startMoveInstallTask(gameId, rawTargetBaseDir) {
   return { task };
 }
 
+function inspectInstallExtras(gameDir) {
+  const isos = [];
+  const subfolders = [];
+  if (!gameDir || !fs.existsSync(gameDir)) return { isos, subfolders };
+  const isoExts = new Set(['.iso', '.mdf', '.nrg', '.img']);
+  const dlcDirRe = /^(dlcs?|expansions?|bonus|season[\s._-]?pass)$/i;
+  const updDirRe = /^(updates?|patch(?:es)?|hotfix(?:es)?|fix(?:es)?)$/i;
+  try {
+    const entries = fs.readdirSync(gameDir, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(gameDir, ent.name);
+      if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (isoExts.has(ext)) {
+          isos.push({ name: ent.name, path: full });
+        }
+      } else if (ent.isDirectory()) {
+        if (dlcDirRe.test(ent.name)) {
+          subfolders.push({ name: ent.name, path: full, kind: 'dlc' });
+        } else if (updDirRe.test(ent.name)) {
+          subfolders.push({ name: ent.name, path: full, kind: 'update' });
+        }
+      }
+    }
+    // Also check one level deep for main ISO if wrapped inside a single subfolder
+    if (isos.length === 0) {
+      for (const ent of entries) {
+        if (!ent.isDirectory() || dlcDirRe.test(ent.name) || updDirRe.test(ent.name)) continue;
+        try {
+          const sub = fs.readdirSync(path.join(gameDir, ent.name), { withFileTypes: true });
+          for (const s of sub) {
+            if (s.isFile() && isoExts.has(path.extname(s.name).toLowerCase())) {
+              isos.push({ name: s.name, path: path.join(gameDir, ent.name, s.name) });
+            }
+          }
+        } catch {}
+      }
+    }
+  } catch {}
+  return { isos, subfolders };
+}
+
+function openFolderNative(targetPath) {
+  const resolved = path.resolve(String(targetPath || ''));
+  if (!fs.existsSync(resolved)) return { error: `No existe la carpeta: ${resolved}` };
+  if (process.platform === 'win32') {
+    spawn('explorer.exe', [resolved], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: true, path: resolved };
+  }
+  if (process.platform === 'darwin') {
+    spawn('open', [resolved], { detached: true, stdio: 'ignore' }).unref();
+    return { ok: true, path: resolved };
+  }
+  spawn('xdg-open', [resolved], { detached: true, stdio: 'ignore' }).unref();
+  return { ok: true, path: resolved };
+}
+
+async function mountIsoNative(isoPath) {
+  const resolved = path.resolve(String(isoPath || ''));
+  if (!fs.existsSync(resolved)) return { error: `No existe el archivo ISO: ${resolved}` };
+  if (process.platform === 'win32') {
+    const esc = resolved.replace(/'/g, "''");
+    const ps = `$img = Mount-DiskImage -ImagePath '${esc}' -PassThru; Start-Sleep -Milliseconds 400; $vol = $img | Get-Volume; if ($vol -and $vol.DriveLetter) { $drv = ($vol.DriveLetter + ':\\'); Start-Process explorer.exe $drv; Write-Output $drv }`;
+    const r = await runCommandCapture('powershell.exe', ['-NoProfile', '-Command', ps], 20000);
+    if (r.code !== 0) return { error: r.stderr.trim() || 'No se pudo montar el ISO en Windows.' };
+    const drv = r.stdout.trim().split(/\r?\n/).pop()?.trim() || '';
+    return { ok: true, mountPoint: drv, message: drv ? `ISO montada y abierta en ${drv}` : 'ISO montada en Windows.' };
+  }
+  // Bazzite / Linux: udisksctl loop-setup + mount (works without root on Fedora/Bazzite/KDE)
+  const loopRes = await runCommandCapture('udisksctl', ['loop-setup', '-f', resolved], 15000);
+  if (loopRes.code === 0) {
+    const devMatch = loopRes.stdout.match(/(\/dev\/loop\d+)/);
+    if (devMatch) {
+      const mRes = await runCommandCapture('udisksctl', ['mount', '-b', devMatch[1]], 15000);
+      const mpMatch = mRes.stdout.match(/at\s+(.+?)\.?\s*$/m);
+      const mp = mpMatch ? mpMatch[1].trim() : '';
+      if (mp && fs.existsSync(mp)) {
+        openFolderNative(mp);
+        return { ok: true, mountPoint: mp, message: `ISO montada y abierta en ${mp}` };
+      }
+    }
+  }
+  // Fallback: open with desktop file manager (Dolphin on KDE/Bazzite mounts ISOs directly)
+  spawn('xdg-open', [resolved], { detached: true, stdio: 'ignore' }).unref();
+  return { ok: true, message: `ISO abierta con el gestor del sistema (${path.basename(resolved)}).` };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -3352,6 +3490,22 @@ const server = http.createServer(async (req, res) => {
       const result = startMoveInstallTask(body.gameId, body.targetBaseDir);
       if (result.error) return json({ error: result.error }, 400);
       return json({ ok: true, task: result.task });
+    }
+    if (url.pathname.startsWith('/launcher/api/install-extras/') && req.method === 'GET') {
+      const id = url.pathname.split('/').pop();
+      const entry = readJson(REGISTRY_PATH, {})[String(id)];
+      if (!entry?.dir) return json({ isos: [], subfolders: [] });
+      return json(inspectInstallExtras(entry.dir));
+    }
+    if (url.pathname === '/launcher/api/open-folder' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = openFolderNative(body.path);
+      return json(r, r.error ? 400 : 200);
+    }
+    if (url.pathname === '/launcher/api/mount-iso' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = await mountIsoNative(body.path);
+      return json(r, r.error ? 400 : 200);
     }
     if (url.pathname === '/launcher/api/discover') {
       const servers = await discoverLanServers(1200);

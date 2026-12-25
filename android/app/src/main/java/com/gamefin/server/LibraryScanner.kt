@@ -38,8 +38,8 @@ object LibraryScanner {
     private val imageExts = setOf(".jpg", ".jpeg", ".png", ".webp")
 
     private val coverRegex = Regex("^(cover|poster|folder|boxart|banner)\\.(jpg|jpeg|png|webp)$", RegexOption.IGNORE_CASE)
-    private val dlcRegex = Regex("\\b(dlc|expansion|season[\\s._-]?pass|bonus|soundtrack|ost)\\b", RegexOption.IGNORE_CASE)
-    private val patchRegex = Regex("\\b(patch|update|hotfix|fix|crack|v\\d+\\.\\d+)\\b", RegexOption.IGNORE_CASE)
+    private val dlcRegex = Regex("\\b(dlcs?|expansions?|season[\\s._-]?pass|bonus|soundtrack|ost)\\b", RegexOption.IGNORE_CASE)
+    private val patchRegex = Regex("\\b(patch(?:es)?|updates?|hotfix(?:es)?|fix(?:es)?|crack|v\\d+\\.\\d+)\\b", RegexOption.IGNORE_CASE)
     private val setupRegex = Regex("\\b(setup|install|installer|autorun|repack)\\b", RegexOption.IGNORE_CASE)
 
     private const val MAX_INDEXED_FILES = 300
@@ -64,7 +64,7 @@ object LibraryScanner {
     private fun classifyRole(relPath: String, fileName: String, ext: String, libraryKind: String): String {
         val combined = "$relPath/$fileName"
         if (dlcRegex.containsMatchIn(combined)) return "dlc"
-        if (patchRegex.containsMatchIn(combined) && (installerExts.contains(ext) || archiveExts.contains(ext))) {
+        if (patchRegex.containsMatchIn(combined) && (installerExts.contains(ext) || archiveExts.contains(ext) || isoExts.contains(ext))) {
             return "patch"
         }
         if (romExtMap.containsKey(ext)) return "rom"
