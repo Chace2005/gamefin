@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.3';
+const LAUNCHER_VERSION = '0.10.4';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1350,25 +1350,44 @@ const HTML_UI = `<!doctype html>
     </div>
   </div>
 
-  <!-- Steam / Epic / Microsoft Store Auto-Detect Modal -->
+  <!-- Steam / Epic / Microsoft Store + Standalone Local Game Modal -->
   <div id="storeScanModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
     <div class="modal" style="width:min(860px,94vw)">
       <div class="modal-header">
-        <h2>🔍 Juegos de Steam / Epic / Xbox detectados</h2>
+        <h2>🔍 Agregar Juegos (Independientes / Steam / Epic / Xbox)</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
-        <div id="storeScanSummary" style="font-size:13px;color:var(--hyb-muted)">Buscando juegos instalados...</div>
-        <div class="field-row">
-          <button class="action-btn sec" onclick="toggleAllStoreGames(true)">Marcar todos</button>
-          <button class="action-btn sec" onclick="toggleAllStoreGames(false)">Desmarcar</button>
-          <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input id="storeSyncSunshine" type="checkbox" checked /> Exportar también a Sunshine (Moonlight)</label>
+        <div style="padding:12px;border-radius:12px;background:rgba(0,164,220,0.08);border:1px solid rgba(0,164,220,0.28);display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-cyan)">📁 Agregar juego independiente (carpeta local / portable)</strong>
+          <div class="field-row">
+            <input id="indieFolderInput" type="text" placeholder="Elegí la carpeta del juego (detecta el .exe automáticamente)..." onkeydown="if(event.key==='Enter'){event.preventDefault();inspectIndieFolder(this.value);}" />
+            <button class="action-btn sec" onclick="pickIndieGameFolder()">📂 Elegir carpeta...</button>
+            <button class="action-btn sec" onclick="inspectIndieFolder(document.getElementById('indieFolderInput').value)">🔎 Detectar .exe</button>
+          </div>
+          <div id="indieDetectedBox" style="display:none;flex-direction:column;gap:8px;padding-top:6px;border-top:1px solid var(--hyb-separator)">
+            <div class="field-row" style="flex-wrap:wrap">
+              <input id="indieTitleInput" type="text" placeholder="Nombre del juego" style="min-width:200px" />
+              <select id="indieExeSelect" class="tb-select" style="flex:1;min-width:220px;border-radius:10px;padding:10px"></select>
+              <button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="addIndieGameFromFolder()">➕ Añadir a GameFin</button>
+            </div>
+          </div>
+          <div id="indieAddMsg" style="font-size:12px;color:#34d399;white-space:pre-line"></div>
         </div>
-        <div id="storeScanList" style="display:flex;flex-direction:column;gap:6px;max-height:48vh;overflow:auto"></div>
-        <div class="field-row">
-          <button class="action-btn" onclick="importStoreGames()">⬆ Importar a GameFin (Saves + Moonlight)</button>
+
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+          <div id="storeScanSummary" style="font-size:13px;color:var(--hyb-muted)">Buscando juegos instalados...</div>
+          <div class="field-row">
+            <button class="action-btn sec" onclick="toggleAllStoreGames(true)">Marcar todos</button>
+            <button class="action-btn sec" onclick="toggleAllStoreGames(false)">Desmarcar</button>
+            <label style="font-size:13px;display:flex;gap:6px;align-items:center"><input id="storeSyncSunshine" type="checkbox" checked /> Exportar también a Sunshine (Moonlight)</label>
+          </div>
+          <div id="storeScanList" style="display:flex;flex-direction:column;gap:6px;max-height:38vh;overflow:auto"></div>
+          <div class="field-row">
+            <button class="action-btn" onclick="importStoreGames()">⬆ Importar seleccionados a GameFin (Saves + Moonlight)</button>
+          </div>
+          <div id="storeScanMsg" style="font-size:12px;color:#34d399;white-space:pre-line"></div>
         </div>
-        <div id="storeScanMsg" style="font-size:12px;color:#34d399;white-space:pre-line"></div>
       </div>
     </div>
   </div>
@@ -3100,6 +3119,99 @@ const HTML_UI = `<!doctype html>
       if (!res.error) await loadGames();
     }
 
+    let indieDetectedDir = '';
+    async function pickIndieGameFolder() {
+      const msg = document.getElementById('indieAddMsg');
+      if (msg) { msg.style.color = 'var(--hyb-muted)'; msg.textContent = '📂 Abriendo selector de carpetas...'; }
+      const picked = await api('/launcher/api/pick-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initialDir: document.getElementById('indieFolderInput').value.trim() || state.installDir || '' }),
+      });
+      if (picked.cancelled) {
+        if (msg) msg.textContent = '';
+        return;
+      }
+      if (picked.path) {
+        document.getElementById('indieFolderInput').value = picked.path;
+        await inspectIndieFolder(picked.path);
+      } else if (msg) {
+        msg.style.color = '#fca5a5';
+        msg.textContent = picked.error || 'No se pudo abrir el selector. Pegá la ruta de la carpeta manualmente.';
+      }
+    }
+
+    async function inspectIndieFolder(rawFolder) {
+      const folderPath = String(rawFolder || '').trim();
+      const msg = document.getElementById('indieAddMsg');
+      const box = document.getElementById('indieDetectedBox');
+      if (!folderPath) {
+        if (msg) { msg.style.color = '#fbbf24'; msg.textContent = 'Elegí o pegá la carpeta del juego primero.'; }
+        return;
+      }
+      if (msg) { msg.style.color = 'var(--hyb-muted)'; msg.textContent = '🔎 Buscando ejecutables dentro de la carpeta...'; }
+      const res = await api('/launcher/api/stores/inspect-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderPath }),
+      });
+      if (res.error) {
+        if (box) box.style.display = 'none';
+        if (msg) { msg.style.color = '#fca5a5'; msg.textContent = '✖ ' + res.error; }
+        return;
+      }
+      indieDetectedDir = res.dir;
+      document.getElementById('indieTitleInput').value = res.title || '';
+      const sel = document.getElementById('indieExeSelect');
+      const list = res.candidates || [];
+      if (!list.length) {
+        sel.innerHTML = '<option value="">(Sin .exe detectado — se vinculará la carpeta)</option>';
+        if (msg) { msg.style.color = '#fbbf24'; msg.textContent = '⚠ No se encontró un .exe principal en esa carpeta (igual podés añadirlo o elegir una subcarpeta).'; }
+      } else {
+        sel.innerHTML = list.map((c) => '<option value="' + escHtml(c.full) + '">' + escHtml(c.rel) + ' (' + fmtBytes(c.size) + ')</option>').join('');
+        if (msg) { msg.style.color = '#34d399'; msg.textContent = '✓ Detectado: ' + list[0].rel + ' (' + list.length + ' ejecutable(s)). Revisá el nombre y tocá Añadir.'; }
+      }
+      if (box) box.style.display = 'flex';
+    }
+
+    async function addIndieGameFromFolder() {
+      const title = document.getElementById('indieTitleInput').value.trim();
+      const exe = document.getElementById('indieExeSelect').value.trim();
+      const dir = indieDetectedDir || document.getElementById('indieFolderInput').value.trim();
+      const msg = document.getElementById('indieAddMsg');
+      if (!title || !dir) {
+        if (msg) { msg.style.color = '#fbbf24'; msg.textContent = 'Falta el nombre o la carpeta del juego.'; }
+        return;
+      }
+      if (msg) { msg.style.color = 'var(--hyb-muted)'; msg.textContent = '⬆ Añadiendo "' + title + '" y buscando carátula en SteamGridDB...'; }
+      const storeId = 'local_' + title.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+      const res = await api('/launcher/api/stores/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          games: [{
+            title,
+            store: 'Independiente',
+            storeId,
+            dir,
+            exe,
+            platform: 'PC',
+            notes: 'Juego independiente agregado desde carpeta local',
+          }],
+          syncSunshine: document.getElementById('storeSyncSunshine').checked,
+        }),
+      });
+      if (res.error) {
+        if (msg) { msg.style.color = '#fca5a5'; msg.textContent = '✖ ' + res.error; }
+        return;
+      }
+      if (msg) { msg.style.color = '#34d399'; msg.textContent = '✓ ' + (res.message || ('"' + title + '" añadido a GameFin.')); }
+      document.getElementById('indieFolderInput').value = '';
+      document.getElementById('indieDetectedBox').style.display = 'none';
+      indieDetectedDir = '';
+      await loadGames();
+    }
+
     async function runStreamAction(action, appName = 'Desktop') {
       const res = await api('/launcher/api/streaming/stream', {
         method: 'POST',
@@ -4405,6 +4517,55 @@ const server = http.createServer(async (req, res) => {
       }
       return json({ ...result, alreadyImported });
     }
+    if (url.pathname === '/launcher/api/stores/inspect-folder' && req.method === 'POST') {
+      const body = await readBody(req);
+      const rawDir = String(body.folderPath || '').trim();
+      if (!rawDir) return json({ error: 'Ingresá una carpeta válida.' }, 400);
+      const dir = path.resolve(rawDir.replace(/^~(?=$|[\\/])/, os.homedir()));
+      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
+        return json({ error: `La carpeta no existe: ${dir}` }, 400);
+      }
+      const skipDirs = /^(updates?|patch(?:es)?|dlcs?|bonus|soundtrack|ost|redist|_commonredist|directx|vcredist|crack|codex|rune|plaza|flt|tenoke|elamigos|__macosx|_iso_extract)$/i;
+      const skipExes = /\b(unins\d*|uninstall|setup|install|installer|autorun|update|patch|hotfix|dlc|vcredist|dxsetup|redist|crash|unitycrashhandler|ue4prereq|dotNetFx|directx|quicksfv|md5)\b/i;
+      const candidates = [];
+      const walk = (cur, depth) => {
+        if (depth > 3) return;
+        let entries;
+        try { entries = fs.readdirSync(cur, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          const full = path.join(cur, ent.name);
+          if (ent.isDirectory()) {
+            if (skipDirs.test(ent.name)) continue;
+            walk(full, depth + 1);
+          } else if (ent.isFile()) {
+            const ext = path.extname(ent.name).toLowerCase();
+            const isWin = ext === '.exe' || ext === '.bat';
+            const isLin = process.platform !== 'win32' && (ext === '.sh' || ext === '.appimage' || ext === '.x86_64');
+            if ((isWin || isLin) && !skipExes.test(ent.name)) {
+              try {
+                const st = fs.statSync(full);
+                candidates.push({ full, rel: path.relative(dir, full), depth, size: st.size });
+              } catch {}
+            }
+          }
+        }
+      };
+      walk(dir, 0);
+      candidates.sort((a, b) => a.depth - b.depth || b.size - a.size);
+      const cleanTitle = path.basename(dir)
+        .replace(/[_]+/g, ' ')
+        .replace(/\.(zip|rar|7z|iso)$/i, '')
+        .replace(/\b(repack|elamigos|fitgirl|dodi|codex|rune|plaza|gog|portable|v\d+\.\d+[\w.-]*)\b/gi, '')
+        .replace(/\s+/g, ' ')
+        .trim() || path.basename(dir);
+      return json({
+        ok: true,
+        dir,
+        title: cleanTitle,
+        bestExe: candidates[0]?.full || '',
+        candidates: candidates.slice(0, 20),
+      });
+    }
     if (url.pathname === '/launcher/api/stores/import' && req.method === 'POST') {
       const body = await readBody(req);
       const cfg = readJson(CONFIG_PATH, {});
@@ -4436,8 +4597,8 @@ const server = http.createServer(async (req, res) => {
             if (!coverUrl) {
               try {
                 const mr = await fetch(
-                  `${serverBase}/api/metadata/search?q=${encodeURIComponent(g.title)}&source=steam`,
-                  { signal: AbortSignal.timeout(4000) }
+                  `${serverBase}/api/metadata/search?q=${encodeURIComponent(g.title)}&provider=steamgriddb`,
+                  { signal: AbortSignal.timeout(5000) }
                 );
                 if (mr.ok) {
                   const md = await mr.json();
