@@ -20,7 +20,8 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.join(__dirname, 'gamefin-client.mjs');
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
-const CONFIG_PATH = path.join(STATE_DIR, 'config.json');
+const CONFIG_PATH = path.join(STATE_DIR, 'launcher-config.json');
+const LEGACY_CONFIG_PATH = path.join(STATE_DIR, 'config.json');
 const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
 const LOG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'gamefin-duo');
 const LOG_FILE = path.join(LOG_DIR, 'steam-wrap.log');
@@ -47,7 +48,7 @@ function notify(title, body) {
 }
 
 async function resolveServerUrl() {
-  const cfg = readJson(CONFIG_PATH, {});
+  const cfg = { ...readJson(LEGACY_CONFIG_PATH, {}), ...readJson(CONFIG_PATH, {}) };
   const lan = String(cfg.server || process.env.GAMEFIN_SERVER || '').replace(/\/$/, '');
   const ts = String(cfg.tailscaleServer || process.env.GAMEFIN_TAILSCALE_SERVER || '').replace(/\/$/, '');
   const probe = async (u, ms) => {
@@ -100,7 +101,7 @@ async function main() {
   const reg = readJson(REGISTRY_PATH, {});
   const gameTitle = (gameId && reg[gameId]?.title) || (gameId ? `Juego #${gameId}` : path.basename(cmdParts[0]));
 
-  log(`START gameId=${gameId || 'none'} title="${gameTitle}" server=${serverUrl || 'offline'} cmd=${cmdParts.join(' ')}`);
+  log(`START gameId=${gameId || 'none'} title="${gameTitle}" server=${serverUrl || 'offline'} compat=${process.env.STEAM_COMPAT_DATA_PATH || 'none'} cmd=${cmdParts.join(' ')}`);
 
   // 1. Pre-launch Cloud Save Pull (never blocks game if offline/timeout)
   if (gameId && serverUrl) {
@@ -108,7 +109,7 @@ async function main() {
       const pullRes = spawnSync(
         process.execPath,
         [CLIENT_SCRIPT, 'save-pull', gameId, '--server', serverUrl, '--conflict', 'cloud'],
-        { encoding: 'utf8', timeout: 15000 }
+        { encoding: 'utf8', timeout: 15000, env: process.env }
       );
       log(`PULL exit=${pullRes.status} out=${(pullRes.stdout || '').trim().slice(-300)}`);
     } catch (err) {
@@ -141,7 +142,7 @@ async function main() {
       const pushRes = spawnSync(
         process.execPath,
         [CLIENT_SCRIPT, 'save-push', gameId, '--server', serverUrl],
-        { encoding: 'utf8', timeout: 45000 }
+        { encoding: 'utf8', timeout: 45000, env: process.env }
       );
       const out = (pushRes.stdout || '').trim();
       const errOut = (pushRes.stderr || '').trim();

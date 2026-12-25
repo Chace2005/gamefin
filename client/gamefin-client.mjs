@@ -405,6 +405,19 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
   const userDirs = ['steamuser', os.userInfo().username, 'Public'];
   const prefixCandidates = [];
 
+  // 0. Active Steam Proton prefix (set by Steam when running via gamefin-steam-wrap in Gaming/Desktop Mode!)
+  const activeCompat = String(process.env.STEAM_COMPAT_DATA_PATH || '').trim();
+  if (activeCompat) {
+    const activePfx = path.join(activeCompat, 'pfx');
+    for (const u of userDirs) {
+      const exact = path.join(activePfx, 'drive_c', 'users', u, winRel);
+      if (fs.existsSync(exact)) return exact;
+    }
+    // Even if the game hasn't created the save folder inside Steam's prefix yet (first launch),
+    // return Steam's exact prefix path so save-pull writes directly into the prefix Steam is about to boot!
+    return path.join(activePfx, 'drive_c', 'users', 'steamuser', winRel);
+  }
+
   // 1. Exact Steam compatdata prefix if we know the Steam AppID
   const steamRoots = [
     path.join(home, '.local', 'share', 'Steam'),
@@ -705,6 +718,12 @@ async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
   }
 
   if (rawHint) {
+    // When running inside Steam's Proton session (gamefin-steam-wrap), ALWAYS target Steam's active prefix first!
+    if (process.env.STEAM_COMPAT_DATA_PATH) {
+      const activeSteamSave = findProtonSavePathOnLinux(rawHint, gameId, entry);
+      if (activeSteamSave) return activeSteamSave;
+    }
+
     const nativeExpanded = expandSavePath(rawHint, gameDir);
     if (fs.existsSync(nativeExpanded)) return nativeExpanded;
 
