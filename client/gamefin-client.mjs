@@ -222,8 +222,11 @@ export function expandSavePath(rawPath, gameDir = '') {
   return path.resolve(expanded);
 }
 
+const IGNORED_DIR_REGEX =
+  /^(updates?|patch(?:es)?|dlcs?|bonus|soundtrack|ost|redist|_commonredist|directx|vcredist|crack|codex|rune|plaza|flt|tenoke|elamigos|hoodlum|skidrow|empress|__macosx|_iso_extract)$/i;
+
 const IGNORED_EXE_REGEX =
-  /\b(unins|uninstall|setup|install|vcredist|dxsetup|redist|crash|unitycrashhandler|ue4prereq|dotNetFx|directx)\b/i;
+  /\b(unins\d*|uninstall|setup|install|installer|autorun|update|patch|hotfix|dlc|vcredist|dxsetup|redist|crash|unitycrashhandler|ue4prereq|dotNetFx|directx|quicksfv|md5)\b/i;
 
 function findLikelyExecutable(rootDir) {
   if (!rootDir || !fs.existsSync(rootDir)) return '';
@@ -241,6 +244,7 @@ function findLikelyExecutable(rootDir) {
     for (const entry of entries) {
       const full = path.join(dir, entry.name);
       if (entry.isDirectory() && depth < 3) {
+        if (IGNORED_DIR_REGEX.test(entry.name)) continue;
         stack.push({ dir: full, depth: depth + 1 });
       } else if (entry.isFile()) {
         const ext = path.extname(entry.name).toLowerCase();
@@ -858,6 +862,368 @@ async function cmdList() {
   console.log('');
 }
 
+function hasSystemCmd(cmd) {
+  const check = process.platform === 'win32' ? 'where' : 'which';
+  return spawnSync(check, [cmd], { stdio: 'ignore' }).status === 0;
+}
+
+function findProtonBinLinux() {
+  const home = os.homedir();
+  const searchDirs = [
+    path.join(home, '.steam', 'root', 'compatibilitytools.d'),
+    path.join(home, '.local', 'share', 'Steam', 'compatibilitytools.d'),
+    path.join(home, '.local', 'share', 'Steam', 'steamapps', 'common'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'compatibilitytools.d'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'steamapps', 'common'),
+  ];
+  for (const dir of searchDirs) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const entries = fs
+        .readdirSync(dir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && /proton/i.test(e.name))
+        .map((e) => e.name)
+        .sort()
+        .reverse();
+      for (const name of entries) {
+        const pBin = path.join(dir, name, 'proton');
+        if (fs.existsSync(pBin)) return pBin;
+      }
+    } catch {}
+  }
+  return '';
+}
+
+function toWineWindowsPath(linuxPath) {
+  const abs = path.resolve(linuxPath);
+  return 'Z:' + abs.replace(/\//g, '\\');
+}
+
+function runInstallerExe(exePath, gameId, suggestedDestDir = '') {
+  const spawnEnv = { ...process.env };
+  const destArg = suggestedDestDir
+    ? (process.platform === 'win32'
+        ? `/DIR=${path.resolve(suggestedDestDir)}`
+        : `/DIR=${toWineWindowsPath(suggestedDestDir)}`)
+    : '';
+  const extraArgs = destArg ? [destArg] : [];
+
+  if (process.platform === 'win32') {
+    console.log(`🚀 Ejecutando instalador: ${path.basename(exePath)}`);
+    const res = spawnSync(exePath, extraArgs, {
+      cwd: path.dirname(exePath),
+      env: spawnEnv,
+      stdio: 'inherit',
+    });
+    return res.status === 0;
+  }
+
+  const winePrefix = getWinePrefixForGame(gameId);
+  fs.mkdirSync(winePrefix, { recursive: true });
+  spawnEnv.WINEPREFIX = winePrefix;
+
+  const customRunner = process.env.GAMEFIN_WINE_RUNNER || '';
+  const protonBin = findProtonBinLinux();
+  let bin = '';
+  let argsList = [];
+
+  if (customRunner) {
+    bin = customRunner;
+    argsList = [exePath, ...extraArgs];
+  } else if (hasSystemCmd('umu-run')) {
+    console.log(`🐧 Bazzite/umu-run → ejecutando ${path.basename(exePath)} (WINEPREFIX=${winePrefix})`);
+    bin = 'umu-run';
+    argsList = [exePath, ...extraArgs];
+  } else if (protonBin) {
+    console.log(`🐧 Bazzite/${path.basename(path.dirname(protonBin))} → ejecutando ${path.basename(exePath)}`);
+    spawnEnv.STEAM_COMPAT_DATA_PATH = winePrefix;
+    spawnEnv.STEAM_COMPAT_CLIENT_INSTALL_PATH = path.join(os.homedir(), '.local', 'share', 'Steam');
+    bin = protonBin;
+    argsList = ['run', exePath, ...extraArgs];
+  } else if (hasSystemCmd('wine')) {
+    console.log(`🐧 Wine → ejecutando ${path.basename(exePath)} (WINEPREFIX=${winePrefix})`);
+    bin = 'wine';
+    argsList = [exePath, ...extraArgs];
+  } else {
+    throw new Error('No se encontró umu-run, Proton ni Wine en este sistema para ejecutar el instalador .exe.');
+  }
+
+  if (suggestedDestDir) {
+    console.log(`📁 Carpeta destino sugerida en el instalador: ${toWineWindowsPath(suggestedDestDir)}`);
+  }
+  const res = spawnSync(bin, argsList, {
+    cwd: path.dirname(exePath),
+    env: spawnEnv,
+    stdio: 'inherit',
+  });
+  return !res.error;
+}
+
+function mountIsoSync(isoPath, fallbackTempBase) {
+  const absIso = path.resolve(isoPath);
+  if (process.platform === 'win32') {
+    const esc = absIso.replace(/'/g, "''");
+    const ps = `$img = Mount-DiskImage -ImagePath '${esc}' -PassThru; Start-Sleep -Milliseconds 500; $vol = $img | Get-Volume; if ($vol -and $vol.DriveLetter) { Write-Output ($vol.DriveLetter + ':\\') }`;
+    const r = spawnSync('powershell.exe', ['-NoProfile', '-Command', ps], { encoding: 'utf8' });
+    const mountDir = (r.stdout || '').trim().split(/\r?\n/).pop()?.trim() || '';
+    if (mountDir && fs.existsSync(mountDir)) {
+      return {
+        mountDir,
+        unmount: () => {
+          console.log(`💿 Desmontando ISO: ${path.basename(absIso)}...`);
+          spawnSync('powershell.exe', ['-NoProfile', '-Command', `Dismount-DiskImage -ImagePath '${esc}'`], { stdio: 'ignore' });
+        },
+      };
+    }
+    throw new Error(`No se pudo montar el ISO en Windows: ${(r.stderr || '').trim()}`);
+  }
+
+  // Bazzite / Linux: udisksctl loop-setup + mount (no root needed)
+  if (hasSystemCmd('udisksctl')) {
+    const loopRes = spawnSync('udisksctl', ['loop-setup', '-f', absIso], { encoding: 'utf8' });
+    const devMatch = (loopRes.stdout || '').match(/(\/dev\/loop\d+)/);
+    if (loopRes.status === 0 && devMatch) {
+      const loopDev = devMatch[1];
+      const mountRes = spawnSync('udisksctl', ['mount', '-b', loopDev], { encoding: 'utf8' });
+      const mpMatch = (mountRes.stdout || '').match(/at\s+(.+?)\.?\s*$/m);
+      const mountDir = mpMatch ? mpMatch[1].trim() : '';
+      if (mountDir && fs.existsSync(mountDir)) {
+        return {
+          mountDir,
+          unmount: () => {
+            console.log(`💿 Desmontando ISO (${loopDev})...`);
+            spawnSync('udisksctl', ['unmount', '-b', loopDev], { stdio: 'ignore' });
+            spawnSync('udisksctl', ['loop-delete', '-b', loopDev], { stdio: 'ignore' });
+          },
+        };
+      }
+      spawnSync('udisksctl', ['loop-delete', '-b', loopDev], { stdio: 'ignore' });
+    }
+  }
+
+  // Fallback: extract ISO into temporary directory using 7z or bsdtar
+  const tempDir = path.join(fallbackTempBase, '_iso_extract');
+  fs.mkdirSync(tempDir, { recursive: true });
+  if (hasSystemCmd('7z')) {
+    console.log(`📦 Extrayendo ISO temporalmente con 7z...`);
+    const r = spawnSync('7z', ['x', '-y', `-o${tempDir}`, absIso], { stdio: 'inherit' });
+    if (r.status === 0) {
+      return {
+        mountDir: tempDir,
+        unmount: () => {
+          console.log('🧹 Limpiando extracción temporal del ISO...');
+          try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+        },
+      };
+    }
+  }
+  if (hasSystemCmd('bsdtar')) {
+    console.log(`📦 Extrayendo ISO temporalmente con bsdtar...`);
+    const r = spawnSync('bsdtar', ['-xf', absIso, '-C', tempDir], { stdio: 'inherit' });
+    if (r.status === 0) {
+      return {
+        mountDir: tempDir,
+        unmount: () => {
+          console.log('🧹 Limpiando extracción temporal del ISO...');
+          try { fs.rmSync(tempDir, { recursive: true, force: true }); } catch {}
+        },
+      };
+    }
+  }
+  throw new Error('No se pudo montar ni extraer el archivo .iso (falta udisksctl, 7z o bsdtar).');
+}
+
+function findMainIsoInDir(rootDir) {
+  const isos = [];
+  const walk = (dir, depth) => {
+    if (depth > 2) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        if (IGNORED_DIR_REGEX.test(ent.name)) continue;
+        walk(full, depth + 1);
+      } else if (ent.isFile() && path.extname(ent.name).toLowerCase() === '.iso') {
+        const st = fs.statSync(full);
+        isos.push({ full, size: st.size, depth });
+      }
+    }
+  };
+  walk(rootDir, 0);
+  isos.sort((a, b) => b.size - a.size || a.depth - b.depth);
+  return isos[0]?.full || '';
+}
+
+function findSetupExeInDir(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return ''; }
+  const exes = [];
+  for (const ent of entries) {
+    if (!ent.isFile()) continue;
+    const ext = path.extname(ent.name).toLowerCase();
+    if (ext !== '.exe' && ext !== '.msi') continue;
+    const lower = ent.name.toLowerCase();
+    let score = 0;
+    if (/^setup\.(exe|msi)$/.test(lower)) score = 100;
+    else if (/^install(er)?\.(exe|msi)$/.test(lower)) score = 90;
+    else if (/setup|install/.test(lower)) score = 75;
+    else if (/^autorun\.exe$/.test(lower)) score = 60;
+    else score = 30;
+    exes.push({ full: path.join(dir, ent.name), score, size: fs.statSync(path.join(dir, ent.name)).size });
+  }
+  exes.sort((a, b) => b.score - a.score || b.size - a.size);
+  return exes[0]?.full || '';
+}
+
+function findExtraSubdirs(rootDir) {
+  const updateRe = /^(updates?|patch(?:es)?|hotfix(?:es)?|fix(?:es)?)$/i;
+  const dlcRe = /^(dlcs?|expansions?|bonus|season[\s._-]?pass)$/i;
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > 2) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      if (!ent.isDirectory()) continue;
+      const full = path.join(dir, ent.name);
+      if (updateRe.test(ent.name)) found.push({ full, name: ent.name, kind: 'update', order: 1 });
+      else if (dlcRe.test(ent.name)) found.push({ full, name: ent.name, kind: 'dlc', order: 2 });
+      else if (!IGNORED_DIR_REGEX.test(ent.name)) walk(full, depth + 1);
+    }
+  };
+  walk(rootDir, 0);
+  found.sort((a, b) => a.order - b.order || a.name.localeCompare(b.name, undefined, { numeric: true }));
+  return found;
+}
+
+function collectInstallersInSubdir(subdir) {
+  const items = [];
+  const walk = (dir, depth) => {
+    if (depth > 2) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full, depth + 1);
+      } else if (ent.isFile()) {
+        const ext = path.extname(ent.name).toLowerCase();
+        if (ext === '.exe' || ext === '.msi' || ext === '.iso') {
+          items.push({ full, ext, name: ent.name });
+        }
+      }
+    }
+  };
+  walk(subdir, 0);
+  return items;
+}
+
+function runIsoInstallPipeline(gameId, gameDestDir) {
+  const mainIso = findMainIsoInDir(gameDestDir);
+  if (!mainIso) return { handled: false, detectedExe: '' };
+
+  console.log(`\n💿 ISO principal detectado: ${path.basename(mainIso)}`);
+  const extraDirs = findExtraSubdirs(gameDestDir);
+
+  let mountHandle = null;
+  try {
+    mountHandle = mountIsoSync(mainIso, gameDestDir);
+    console.log(`✓ ISO montado en: ${mountHandle.mountDir}`);
+
+    const setupExe = findSetupExeInDir(mountHandle.mountDir);
+    if (!setupExe) {
+      throw new Error(`No se encontró setup.exe dentro de ${mountHandle.mountDir}`);
+    }
+    console.log(`\n▶ Paso 1/3: Instalando juego principal (${path.basename(setupExe)})...`);
+    console.log(`ℹ Cuando se abra el asistente, instalalo en: ${process.platform === 'win32' ? gameDestDir : toWineWindowsPath(gameDestDir)}`);
+    runInstallerExe(setupExe, gameId, gameDestDir);
+  } finally {
+    if (mountHandle) {
+      try { mountHandle.unmount(); } catch {}
+    }
+  }
+
+  // Detect where the game actually got installed (gameDestDir or Wine prefix drive_c fallback)
+  let detectedExe = findLikelyExecutable(gameDestDir);
+  let resolvedGameDir = detectedExe ? path.dirname(detectedExe) : gameDestDir;
+
+  if (!detectedExe && process.platform !== 'win32') {
+    const prefixDriveC = path.join(getWinePrefixForGame(gameId), 'drive_c');
+    const probeDirs = [
+      path.join(prefixDriveC, 'Games'),
+      path.join(prefixDriveC, 'Program Files'),
+      path.join(prefixDriveC, 'Program Files (x86)'),
+    ];
+    for (const pd of probeDirs) {
+      const candidate = findLikelyExecutable(pd);
+      if (candidate) {
+        detectedExe = candidate;
+        resolvedGameDir = path.dirname(candidate);
+        console.log(`✓ Juego detectado dentro del prefijo Wine/Proton: ${candidate}`);
+        break;
+      }
+    }
+  }
+
+  // Step 2: Run Updates and DLCs pointing to the installed game folder
+  if (extraDirs.length > 0 && detectedExe) {
+    console.log(`\n▶ Paso 2/3: Aplicando ${extraDirs.length} carpeta(s) de Updates/DLC en ${resolvedGameDir}...`);
+    for (const extra of extraDirs) {
+      const installers = collectInstallersInSubdir(extra.full);
+      for (const inst of installers) {
+        console.log(`🔄 Ejecutando ${extra.name}/${inst.name}...`);
+        if (inst.ext === '.iso') {
+          let updMount = null;
+          try {
+            updMount = mountIsoSync(inst.full, gameDestDir);
+            const updSetup = findSetupExeInDir(updMount.mountDir);
+            if (updSetup) runInstallerExe(updSetup, gameId, resolvedGameDir);
+          } finally {
+            if (updMount) {
+              try { updMount.unmount(); } catch {}
+            }
+          }
+        } else {
+          runInstallerExe(inst.full, gameId, resolvedGameDir);
+        }
+      }
+    }
+    // Re-scan exe in case update replaced/moved it
+    const refreshedExe = findLikelyExecutable(resolvedGameDir) || findLikelyExecutable(gameDestDir);
+    if (refreshedExe) detectedExe = refreshedExe;
+  }
+
+  // Step 3: Safe cleanup — ONLY delete ISO & Update/DLC folders if the real game .exe was found!
+  if (detectedExe) {
+    console.log(`\n▶ Paso 3/3: Limpiando archivos de instalación (.iso y Updates/DLC)...`);
+    try {
+      if (fs.existsSync(mainIso)) {
+        fs.rmSync(mainIso, { force: true });
+        console.log(`🧹 Eliminado ISO: ${path.basename(mainIso)}`);
+      }
+    } catch (e) {
+      console.log(`⚠ No se pudo eliminar el ISO (${e.message})`);
+    }
+    for (const extra of extraDirs) {
+      try {
+        if (fs.existsSync(extra.full)) {
+          fs.rmSync(extra.full, { recursive: true, force: true });
+          console.log(`🧹 Eliminada carpeta: ${extra.name}`);
+        }
+      } catch (e) {
+        console.log(`⚠ No se pudo eliminar ${extra.name}: ${e.message}`);
+      }
+    }
+  } else {
+    console.log(`\n⚠ No se detectó ningún ejecutable instalado del juego.`);
+    console.log(`  Se conservaron ${path.basename(mainIso)} y Updates/DLC sin borrar para que puedas reintentar.`);
+  }
+
+  return { handled: true, detectedExe, resolvedGameDir };
+}
+
 async function cmdInstall() {
   const gameId = getPositionalArg(1);
   if (!gameId) {
@@ -889,28 +1255,30 @@ async function cmdInstall() {
     console.log(`📦 Extrayendo ${downloadFileName} en ${gameDestDir}...`);
     extractZip(downloadPath, gameDestDir);
     console.log('✓ Extracción completada.');
-  } else if (ext === '.iso') {
-    if (process.platform === 'win32' && !noLaunch) {
-      console.log('💿 Montando imagen ISO en Windows...');
-      spawnSync(
-        'powershell',
-        ['-NoProfile', '-Command', `Mount-DiskImage -ImagePath "${downloadPath}"`],
-        { stdio: 'inherit' }
-      );
-    } else {
-      console.log(`💿 Imagen ISO descargada en: ${downloadPath}`);
+    if (isDir) {
+      try { fs.rmSync(downloadPath, { force: true }); } catch {}
     }
-  } else if ((ext === '.exe' || ext === '.msi') && process.platform === 'win32' && !noLaunch) {
+  } else if ((ext === '.exe' || ext === '.msi') && !noLaunch) {
     console.log(`🚀 Lanzando instalador: ${downloadPath}`);
-    spawnSync(downloadPath, [], { stdio: 'inherit', shell: true });
+    runInstallerExe(downloadPath, gameId, gameDestDir);
+  }
+
+  // If the downloaded game is (or contains) an .iso and has no game exe yet, run full ISO + Updates pipeline
+  let detectedExe = findLikelyExecutable(gameDestDir);
+  let finalDir = gameDestDir;
+  if (!detectedExe && !noLaunch) {
+    const isoResult = runIsoInstallPipeline(gameId, gameDestDir);
+    if (isoResult.handled && isoResult.detectedExe) {
+      detectedExe = isoResult.detectedExe;
+      finalDir = isoResult.resolvedGameDir || gameDestDir;
+    }
   }
 
   // Register installation locally for `play <gameId>`
-  const detectedExe = findLikelyExecutable(gameDestDir);
   const reg = loadRegistry();
   reg[String(gameId)] = {
     title: game.title,
-    dir: gameDestDir,
+    dir: finalDir,
     exe: detectedExe,
     savePath: game.save_path_hint || '',
     updatedAt: new Date().toISOString(),
@@ -918,17 +1286,17 @@ async function cmdInstall() {
   saveRegistry(reg);
 
   const dlcFiles = (files || []).filter((f) => f.role === 'dlc' || f.role === 'patch');
-  if (dlcFiles.length > 0) {
+  if (dlcFiles.length > 0 && !detectedExe) {
     console.log(`ℹ Este juego incluye ${dlcFiles.length} archivo(s) de DLC/Parche dentro de la carpeta.`);
   }
   if (game.notes) {
     console.log(`📝 Notas del juego: ${game.notes}`);
   }
-  console.log(`\n✓ Listo en: ${gameDestDir}`);
+  console.log(`\n✓ Listo en: ${finalDir}`);
   if (detectedExe) {
     console.log(`▶ Ejecutable detectado: ${detectedExe}`);
     try {
-      const depReport = analyzeGameDependencies(gameDestDir, gameId);
+      const depReport = analyzeGameDependencies(finalDir, gameId);
       if (depReport.missing.length > 0) {
         console.log(`⚠ Dependencias faltantes detectadas: ${depReport.missing.map((m) => m.name).join(', ')}`);
         console.log(`  Podés instalarlas automáticamente con: node client/gamefin-client.mjs deps ${gameId} --fix`);
@@ -940,6 +1308,35 @@ async function cmdInstall() {
     console.log(`  node client/gamefin-client.mjs play ${gameId} --server ${SERVER}\n`);
   } else {
     console.log('');
+  }
+}
+
+async function cmdInstallIso() {
+  const gameId = getPositionalArg(1);
+  if (!gameId) {
+    console.error('Falta el <gameId>.');
+    process.exit(1);
+  }
+  const reg = loadRegistry();
+  const entry = reg[String(gameId)];
+  if (!entry?.dir || !fs.existsSync(entry.dir)) {
+    console.error(`No se encontró carpeta local descargada para el juego #${gameId}.`);
+    process.exit(1);
+  }
+  const isoResult = runIsoInstallPipeline(gameId, entry.dir);
+  if (!isoResult.handled) {
+    console.log('ℹ No se encontró ningún archivo .iso en la carpeta del juego.');
+    return;
+  }
+  if (isoResult.detectedExe) {
+    reg[String(gameId)] = {
+      ...entry,
+      dir: isoResult.resolvedGameDir || entry.dir,
+      exe: isoResult.detectedExe,
+      updatedAt: new Date().toISOString(),
+    };
+    saveRegistry(reg);
+    console.log(`\n✓ ¡Listo para jugar! Ejecutable detectado: ${isoResult.detectedExe}`);
   }
 }
 
@@ -1439,6 +1836,8 @@ if (import.meta.url === `file://${process.argv[1]}` || process.argv[1]?.endsWith
       await cmdScanStores();
     } else if (command === 'power-agent') {
       cmdPowerAgent();
+    } else if (command === 'install-iso') {
+      await cmdInstallIso();
     } else {
       await ensureServer();
       if (command === 'list') {

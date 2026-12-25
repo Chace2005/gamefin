@@ -2553,11 +2553,14 @@ const HTML_UI = `<!doctype html>
         const res = await api('/launcher/api/install-extras/' + gameId);
         const btns = ['<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>'];
         const isos = res.isos || [];
+        if (isos.length > 0) {
+          btns.push('<button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="closeModals();runAction(\\'install-iso\\', optionGameId)">⚡ Instalar desde ISO (+ Updates)</button>');
+        }
         isos.slice(0, 2).forEach((iso, idx) => {
           const key = 'iso_' + idx;
           window._optExtrasPaths[key] = iso.path;
           const label = isos.length === 1 ? '💿 Montar ISO' : ('💿 Montar ' + escHtml(iso.name));
-          btns.push('<button class="action-btn" onclick="mountLocalIso(window._optExtrasPaths[\\'' + key + '\\'])" title="' + escHtml(iso.name) + '">' + label + '</button>');
+          btns.push('<button class="action-btn sec" onclick="mountLocalIso(window._optExtrasPaths[\\'' + key + '\\'])" title="' + escHtml(iso.name) + '">' + label + '</button>');
         });
         const extras = res.subfolders || [];
         extras.forEach((sf, idx) => {
@@ -3382,19 +3385,24 @@ function inspectInstallExtras(gameDir) {
         }
       }
     }
-    // Also check one level deep for main ISO if wrapped inside a single subfolder
-    if (isos.length === 0) {
-      for (const ent of entries) {
-        if (!ent.isDirectory() || dlcDirRe.test(ent.name) || updDirRe.test(ent.name)) continue;
-        try {
-          const sub = fs.readdirSync(path.join(gameDir, ent.name), { withFileTypes: true });
-          for (const s of sub) {
-            if (s.isFile() && isoExts.has(path.extname(s.name).toLowerCase())) {
-              isos.push({ name: s.name, path: path.join(gameDir, ent.name, s.name) });
+    // Also check one level deep for main ISO and Update/DLC subfolders if wrapped inside a single subfolder
+    for (const ent of entries) {
+      if (!ent.isDirectory() || dlcDirRe.test(ent.name) || updDirRe.test(ent.name)) continue;
+      try {
+        const sub = fs.readdirSync(path.join(gameDir, ent.name), { withFileTypes: true });
+        for (const s of sub) {
+          const sFull = path.join(gameDir, ent.name, s.name);
+          if (s.isFile() && isos.length === 0 && isoExts.has(path.extname(s.name).toLowerCase())) {
+            isos.push({ name: s.name, path: sFull });
+          } else if (s.isDirectory()) {
+            if (dlcDirRe.test(s.name) && !subfolders.some((x) => x.path === sFull)) {
+              subfolders.push({ name: s.name, path: sFull, kind: 'dlc' });
+            } else if (updDirRe.test(s.name) && !subfolders.some((x) => x.path === sFull)) {
+              subfolders.push({ name: s.name, path: sFull, kind: 'update' });
             }
           }
-        } catch {}
-      }
+        }
+      } catch {}
     }
   } catch {}
   return { isos, subfolders };
