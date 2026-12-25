@@ -254,19 +254,25 @@ const HTML_UI = `<!doctype html>
       transition: background 240ms ease, color 240ms ease;
     }
 
-    /* Ambient blurred backdrop (Hooandee Duo signature) */
+    /* Ambient blurred backdrop (smooth crossfade + subtle scale on cover change) */
     #ambientBg {
       position: fixed;
-      inset: -40px;
+      inset: -44px;
       background-position: center;
       background-size: cover;
-      filter: blur(46px) saturate(1.15);
-      opacity: 0.22;
-      transition: background-image 500ms ease, opacity 500ms ease;
+      filter: blur(48px) saturate(1.22);
+      opacity: 0.28;
+      transform: scale(1.04);
+      transition: opacity 420ms cubic-bezier(.22,1,.36,1), transform 700ms cubic-bezier(.22,1,.36,1);
       pointer-events: none;
       z-index: 0;
+      will-change: opacity, transform;
     }
-    html[data-theme="light"] #ambientBg { opacity: 0.12; }
+    #ambientBg.switching {
+      opacity: 0.08;
+      transform: scale(1.1);
+    }
+    html[data-theme="light"] #ambientBg { opacity: 0.14; }
 
     #ambientScrim {
       position: fixed;
@@ -436,81 +442,115 @@ const HTML_UI = `<!doctype html>
       width: max-content;
     }
 
-    /* Toolbar: Filters, Sort, Aspect Ratio, Manual Reorder */
+    /* Toolbar: Clean Glass Bar with Large Touch Targets */
     .duo-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
       flex-wrap: wrap;
-      gap: 8px;
-      padding: 0 14px 6px;
+      gap: 10px;
+      padding: 8px 14px;
+      margin: 0 10px 8px;
+      border-radius: 18px;
+      background: rgba(15, 23, 42, 0.34);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(14px);
+    }
+    html[data-theme="light"] .duo-toolbar {
+      background: rgba(255, 255, 255, 0.65);
+      border-color: rgba(0, 0, 0, 0.08);
     }
     .duo-toolbar-group {
       display: flex;
       align-items: center;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 8px;
     }
     .tb-pill, .tb-select {
-      padding: 5px 11px;
+      min-height: 40px;
+      padding: 8px 16px;
       border-radius: 999px;
-      border: 1px solid var(--hyb-separator);
-      background: rgba(15, 23, 42, 0.55);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      background: rgba(255, 255, 255, 0.07);
       color: var(--hyb-fg);
-      font-size: 12px;
+      font-size: 13.5px;
       font-weight: 600;
       cursor: pointer;
       backdrop-filter: blur(8px);
-      transition: all 140ms ease;
+      transition: transform 140ms cubic-bezier(.22,1,.36,1), background 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    .tb-pill:hover, .tb-select:hover { border-color: var(--hyb-cyan); }
+    .tb-pill:hover, .tb-select:hover { border-color: var(--hyb-cyan); background: rgba(76, 201, 243, 0.14); }
+    .tb-pill:active { transform: scale(0.94); }
     .tb-pill.active {
-      background: rgba(50, 172, 179, 0.25);
+      background: rgba(50, 172, 179, 0.28);
       border-color: var(--hyb-cyan);
       color: var(--hyb-cyan);
+      box-shadow: 0 4px 14px rgba(76, 201, 243, 0.18);
     }
     .tb-select option { background: #14171f; color: #fff; }
 
-    /* Game Tile — Default 2:3 vertical poster (SteamGridDB 600x900) */
+    /* Smooth Title/Subtitle Glide Animation on Cover Switch */
+    @keyframes meta-slide-in {
+      from { opacity: 0; transform: translateY(8px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    .focused-meta.animate-in .focused-title,
+    .focused-meta.animate-in .focused-sub {
+      animation: meta-slide-in 260ms cubic-bezier(.22,1,.36,1) both;
+    }
+
+    /* Game Tile — Default 2:3 vertical poster (SteamGridDB 600x900) with Smooth Elastic Cover Animation */
     .tile {
       position: relative;
-      width: clamp(152px, 20.5vh, 220px);
-      height: clamp(228px, 30.75vh, 330px);
-      border-radius: 18px;
+      width: clamp(156px, 21vh, 224px);
+      height: clamp(234px, 31.5vh, 336px);
+      border-radius: 20px;
       cursor: pointer;
       flex-shrink: 0;
-      transition: transform 200ms cubic-bezier(.2,.8,.2,1), width 180ms ease, height 180ms ease;
+      transform: scale(0.92);
+      opacity: 0.78;
+      filter: brightness(0.86);
+      transition:
+        transform 320ms cubic-bezier(.22,1,.36,1),
+        opacity 260ms ease,
+        filter 260ms ease,
+        width 260ms cubic-bezier(.22,1,.36,1),
+        height 260ms cubic-bezier(.22,1,.36,1);
+      will-change: transform, opacity;
     }
     .carousel.ratio-square .tile {
-      width: clamp(185px, 24vh, 255px);
-      height: clamp(185px, 24vh, 255px);
+      width: clamp(188px, 24.5vh, 258px);
+      height: clamp(188px, 24.5vh, 258px);
     }
     .carousel.ratio-wide .tile {
-      width: clamp(245px, 34vh, 340px);
-      height: clamp(140px, 19vh, 192px);
+      width: clamp(250px, 34.5vh, 345px);
+      height: clamp(142px, 19.5vh, 196px);
     }
+    .tile:active { transform: scale(0.96); }
     .tile.active {
-      transform: translateY(-6px) scale(1.045);
+      transform: translateY(-10px) scale(1.06);
+      opacity: 1;
+      filter: brightness(1.03);
       z-index: 4;
     }
     .tile-pill.other-pc {
-      background: rgba(99, 102, 241, 0.92);
-      border-color: rgba(199, 210, 254, 0.85);
+      background: rgba(99, 102, 241, 0.88);
+      border-color: rgba(199, 210, 254, 0.5);
     }
     .tile-pill.downloading {
-      background: rgba(14, 165, 233, 0.95);
-      border-color: rgba(186, 230, 253, 0.9);
+      background: rgba(14, 165, 233, 0.92);
+      border-color: rgba(186, 230, 253, 0.6);
     }
     .dl-banner {
-      margin: 4px 14px 0;
-      padding: 10px 14px;
-      border-radius: 14px;
-      background: rgba(15, 23, 42, 0.85);
+      margin: 6px 14px 0;
+      padding: 12px 16px;
+      border-radius: 16px;
+      background: rgba(15, 23, 42, 0.86);
       border: 1px solid rgba(56, 189, 248, 0.45);
-      backdrop-filter: blur(12px);
+      backdrop-filter: blur(14px);
       display: none;
       flex-direction: column;
-      gap: 8px;
+      gap: 10px;
     }
     .dl-banner.visible { display: flex; }
     .dl-banner-top {
@@ -522,7 +562,7 @@ const HTML_UI = `<!doctype html>
     }
     .dl-progress-track {
       width: 100%;
-      height: 8px;
+      height: 10px;
       border-radius: 999px;
       background: rgba(255, 255, 255, 0.12);
       overflow: hidden;
@@ -531,15 +571,15 @@ const HTML_UI = `<!doctype html>
       height: 100%;
       border-radius: 999px;
       background: linear-gradient(90deg, #06b6d4, #3b82f6, #a855f7);
-      transition: width 250ms ease;
+      transition: width 280ms cubic-bezier(.22,1,.36,1);
     }
     .dl-banner-details {
       display: none;
       flex-direction: column;
-      gap: 6px;
-      padding-top: 6px;
+      gap: 8px;
+      padding-top: 8px;
       border-top: 1px solid rgba(255, 255, 255, 0.1);
-      font-size: 12px;
+      font-size: 13px;
       color: var(--hyb-muted);
     }
     .dl-banner.expanded .dl-banner-details { display: flex; }
@@ -548,12 +588,12 @@ const HTML_UI = `<!doctype html>
     .tile.active::before {
       content: "";
       position: absolute;
-      inset: -8px;
+      inset: -7px;
       border-radius: 26px;
       background: conic-gradient(from 0deg, var(--hyb-ring-stops));
       animation: duo-spin 3.4s linear infinite;
       z-index: -2;
-      filter: drop-shadow(0 0 12px rgba(76, 201, 243, 0.35));
+      filter: drop-shadow(0 0 16px rgba(76, 201, 243, 0.42));
     }
     .tile.active::after {
       content: "";
@@ -565,8 +605,15 @@ const HTML_UI = `<!doctype html>
     }
 
     @keyframes duo-spin {
-      from { filter: hue-rotate(0deg) drop-shadow(0 0 12px rgba(76,201,243,.35)); }
-      to   { filter: hue-rotate(360deg) drop-shadow(0 0 12px rgba(76,201,243,.35)); }
+      from { filter: hue-rotate(0deg) drop-shadow(0 0 16px rgba(76,201,243,.42)); }
+      to   { filter: hue-rotate(360deg) drop-shadow(0 0 16px rgba(76,201,243,.42)); }
+    }
+
+    /* Diagonal glossy sheen sweep across active cover */
+    @keyframes tile-sheen {
+      0%   { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+      25%  { opacity: 0.45; }
+      100% { transform: translateX(220%) skewX(-22deg); opacity: 0; }
     }
 
     .tile-inner {
@@ -579,13 +626,30 @@ const HTML_UI = `<!doctype html>
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 10px 26px rgba(0, 0, 0, 0.35);
+      box-shadow: 0 12px 30px rgba(0, 0, 0, 0.38);
+      transition: box-shadow 320ms cubic-bezier(.22,1,.36,1);
+    }
+    .tile.active .tile-inner {
+      box-shadow: 0 22px 48px rgba(0, 0, 0, 0.62);
+    }
+    .tile.active .tile-inner::after {
+      content: "";
+      position: absolute;
+      inset: 0;
+      width: 55%;
+      background: linear-gradient(90deg, transparent, rgba(255,255,255,0.38), transparent);
+      pointer-events: none;
+      animation: tile-sheen 680ms cubic-bezier(.22,1,.36,1) 1 forwards;
     }
     .tile-inner img {
       width: 100%;
       height: 100%;
       object-fit: cover;
       display: block;
+      transition: transform 420ms cubic-bezier(.22,1,.36,1);
+    }
+    .tile.active .tile-inner img {
+      transform: scale(1.04);
     }
     .tile-fallback {
       padding: 18px;
@@ -596,24 +660,25 @@ const HTML_UI = `<!doctype html>
       line-height: 1.3;
     }
 
-    /* Installed / Cloud pill & Switch 2 striped download bar */
+    /* Clean glass status badge on tiles */
     .tile-pill {
       position: absolute;
       top: 10px;
       right: 10px;
-      padding: 4px 10px;
+      padding: 5px 11px;
       border-radius: 999px;
       font-size: 11px;
       font-weight: 700;
-      background: rgba(0, 0, 0, 0.78);
+      background: rgba(10, 14, 24, 0.72);
+      backdrop-filter: blur(8px);
       color: #fff;
-      border: 1.5px solid rgba(255, 255, 255, 0.75);
+      border: 1px solid rgba(255, 255, 255, 0.25);
       letter-spacing: .03em;
     }
     .tile-pill.installed {
-      background: rgba(16, 185, 129, 0.92);
+      background: rgba(16, 185, 129, 0.88);
       color: #022c22;
-      border-color: #a7f3d0;
+      border-color: rgba(167, 243, 208, 0.65);
     }
 
     .tile-download-bar {
@@ -675,27 +740,28 @@ const HTML_UI = `<!doctype html>
       color: var(--hyb-cyan);
     }
 
-    /* Switch 2 Circular Bottom Action Dock */
+    /* Switch 2 Circular Bottom Action Dock (Touch-Friendly) */
     .dock-wrap {
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
-      margin: 1vh 0 2vh;
+      gap: 8px;
+      margin: 0.6vh 0 1.4vh;
     }
     .dock {
       display: flex;
       align-items: center;
       justify-content: center;
-      gap: clamp(14px, 2vw, 26px);
-      padding: 10px 22px;
+      gap: clamp(14px, 2.2vw, 28px);
+      padding: 12px 26px;
       border-radius: 999px;
       background: color-mix(in srgb, var(--hyb-dock) 72%, transparent);
-      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255, 255, 255, 0.08);
+      backdrop-filter: blur(14px);
     }
     .dock-btn {
-      width: clamp(48px, 6.8vh, 64px);
-      height: clamp(48px, 6.8vh, 64px);
+      width: clamp(56px, 7.6vh, 72px);
+      height: clamp(56px, 7.6vh, 72px);
       border-radius: 50%;
       border: 0;
       background: var(--hyb-dock);
@@ -704,30 +770,32 @@ const HTML_UI = `<!doctype html>
       justify-content: center;
       cursor: pointer;
       position: relative;
-      transition: transform 160ms cubic-bezier(.2,.8,.2,1), box-shadow 160ms ease;
-      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      transition: transform 180ms cubic-bezier(.22,1,.36,1), box-shadow 180ms ease;
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32);
     }
     .dock-btn:hover, .dock-btn:focus-visible {
-      transform: translateY(-4px) scale(1.1);
+      transform: translateY(-5px) scale(1.1);
       outline: 3px solid var(--hyb-cyan);
       outline-offset: 3px;
     }
-    .dock-btn svg { width: 26px; height: 26px; }
+    .dock-btn:active { transform: scale(0.93); }
+    .dock-btn svg { width: 29px; height: 29px; }
     .dock-label {
-      font-size: 13px;
+      font-size: 13.5px;
       font-weight: 600;
       color: var(--hyb-cyan);
-      min-height: 18px;
+      min-height: 19px;
     }
 
-    /* Switch 2 Footer Bar */
+    /* Touch-Friendly Footer Bar with Pill Buttons */
     .footer {
-      border-top: 1px solid var(--hyb-separator);
-      padding-top: 1.6vh;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      padding-top: 1.4vh;
       display: flex;
       align-items: center;
       justify-content: space-between;
-      font-size: 14px;
+      gap: 12px;
+      font-size: 14.5px;
       color: var(--hyb-text);
     }
     .footer-left {
@@ -740,27 +808,49 @@ const HTML_UI = `<!doctype html>
     .footer-actions {
       display: flex;
       align-items: center;
-      gap: 22px;
+      gap: 10px;
       flex-wrap: wrap;
     }
     .hint {
       display: inline-flex;
       align-items: center;
-      gap: 8px;
+      gap: 9px;
+      min-height: 44px;
+      padding: 8px 18px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid rgba(255, 255, 255, 0.13);
+      font-weight: 600;
       cursor: pointer;
+      transition: transform 140ms cubic-bezier(.22,1,.36,1), background 160ms ease, border-color 160ms ease, color 160ms ease;
     }
-    .hint:hover { color: var(--hyb-cyan); }
+    .hint:hover {
+      background: rgba(76, 201, 243, 0.18);
+      border-color: var(--hyb-cyan);
+      color: var(--hyb-cyan);
+    }
+    .hint:active { transform: scale(0.95); }
+    .footer-actions .hint:first-child {
+      background: linear-gradient(135deg, #06b6d4, #3b82f6);
+      border-color: rgba(186, 230, 253, 0.45);
+      color: #fff;
+      box-shadow: 0 6px 20px rgba(6, 182, 212, 0.28);
+    }
+    .footer-actions .hint:first-child:hover {
+      color: #fff;
+      filter: brightness(1.08);
+    }
     .btn-glyph {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      min-width: 24px;
-      height: 24px;
-      padding: 0 6px;
+      min-width: 26px;
+      height: 26px;
+      padding: 0 7px;
       border-radius: 999px;
       background: var(--hyb-fg);
       color: var(--hyb-bg);
-      font-size: 12px;
+      font-size: 12.5px;
       font-weight: 800;
     }
 
@@ -769,29 +859,29 @@ const HTML_UI = `<!doctype html>
       position: fixed;
       inset: 0;
       background: var(--hyb-overlay);
-      backdrop-filter: blur(8px);
+      backdrop-filter: blur(10px);
       z-index: 50;
       display: none;
       align-items: center;
       justify-content: center;
-      padding: 24px;
+      padding: 20px;
     }
     .modal-backdrop.open { display: flex; }
     .modal {
-      width: min(760px, 94vw);
-      max-height: 84vh;
+      width: min(780px, 95vw);
+      max-height: 86vh;
       background: var(--hyb-dialog);
       border: 1px solid var(--hyb-separator);
-      border-radius: 22px;
+      border-radius: 24px;
       box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
       display: flex;
       flex-direction: column;
       overflow: hidden;
-      animation: duo-modal-in 180ms cubic-bezier(.2,.8,.2,1);
+      animation: duo-modal-in 220ms cubic-bezier(.22,1,.36,1);
     }
     @keyframes duo-modal-in {
-      from { opacity: 0; transform: scale(0.96); }
-      to   { opacity: 1; transform: scale(1); }
+      from { opacity: 0; transform: translateY(12px) scale(0.96); }
+      to   { opacity: 1; transform: translateY(0) scale(1); }
     }
     .modal-header {
       padding: 18px 24px;
@@ -799,8 +889,9 @@ const HTML_UI = `<!doctype html>
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 12px;
     }
-    .modal-header h2 { margin: 0; font-size: 18px; color: var(--hyb-fg); }
+    .modal-header h2 { margin: 0; font-size: 19px; color: var(--hyb-fg); }
     .modal-body {
       padding: 20px 24px;
       overflow-y: auto;
@@ -808,27 +899,32 @@ const HTML_UI = `<!doctype html>
       flex-direction: column;
       gap: 14px;
     }
-    .field-row { display: flex; gap: 10px; flex-wrap: wrap; }
+    .field-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
     input[type="text"], input[type="url"] {
       flex: 1;
       min-width: 180px;
-      padding: 10px 14px;
-      border-radius: 12px;
+      min-height: 46px;
+      padding: 11px 16px;
+      border-radius: 14px;
       border: 1px solid var(--hyb-separator);
       background: var(--hyb-bg);
       color: var(--hyb-fg);
-      font-size: 14px;
+      font-size: 15px;
     }
     .action-btn {
-      padding: 10px 18px;
-      border-radius: 12px;
+      min-height: 46px;
+      padding: 11px 20px;
+      border-radius: 14px;
       border: 0;
-      font-size: 14px;
+      font-size: 14.5px;
       font-weight: 700;
       cursor: pointer;
       background: var(--hyb-cyan);
       color: #0b1220;
+      transition: transform 140ms cubic-bezier(.22,1,.36,1), filter 150ms ease;
     }
+    .action-btn:hover { filter: brightness(1.08); }
+    .action-btn:active { transform: scale(0.95); }
     .action-btn.sec {
       background: var(--hyb-card);
       color: var(--hyb-fg);
@@ -1696,32 +1792,14 @@ const HTML_UI = `<!doctype html>
       renderDownloadBanner();
     }
 
-    function selectIndex(idx) {
-      if (!state.games.length) return;
-      const clamped = Math.max(0, Math.min(state.games.length - 1, idx));
-      if (clamped !== state.selectedIndex) playTone(420, 0.035, 0.04);
-      state.selectedIndex = clamped;
-      renderCarousel();
-    }
+    let lastBgUrl = '';
+    let bgTimer = null;
 
-    function isGameDownloading(gameId) {
-      return state.activeTask &&
-        state.activeTask.type === 'install' &&
-        (state.activeTask.status === 'running' || state.activeTask.status === 'paused') &&
-        String(state.activeTask.gameId) === String(gameId);
-    }
-
-    function renderCarousel() {
+    function updateFocusedUi(animate = false) {
       const row = document.getElementById('carousel');
-      syncToolbarUi();
-      if (!state.games.length) {
-        document.getElementById('focusedTitle').textContent = (state.allGames || []).length ? 'Sin juegos en este filtro' : 'Conectá tu servidor GameFin';
-        document.getElementById('focusedSub').textContent = (state.allGames || []).length ? 'Probá cambiar el filtro arriba (Todos)' : 'Tocá el ícono rojo de red o el avatar arriba a la izquierda';
-        row.innerHTML = Array.from({ length: 5 }).map(() => '<div class="tile-blank"></div>').join('');
-        return;
-      }
-
       const active = state.games[state.selectedIndex];
+      if (!active) return;
+
       const activeInstalled = Boolean(state.installed[String(active.id)]);
       const activeOtherPcs = state.otherDevices[String(active.id)] || [];
       const activeDownloading = isGameDownloading(active.id);
@@ -1733,6 +1811,7 @@ const HTML_UI = `<!doctype html>
         : activeOtherPcs.length
         ? '🖥️ Instalado en ' + activeOtherPcs.join(', ')
         : '☁ En el servidor';
+
       document.getElementById('focusedTitle').textContent = active.title;
       document.getElementById('focusedSub').textContent =
         locLabel + ' • ' + active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0) +
@@ -1756,8 +1835,73 @@ const HTML_UI = `<!doctype html>
           : 'Stream PC (Moonlight)';
       }
 
+      if (animate) {
+        const metaEl = document.querySelector('.focused-meta');
+        if (metaEl) {
+          metaEl.classList.remove('animate-in');
+          void metaEl.offsetWidth;
+          metaEl.classList.add('animate-in');
+        }
+      }
+
+      // Smooth ambient backdrop crossfade
       const bgCover = coverUrlOf(active);
-      document.getElementById('ambientBg').style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
+      if (bgCover !== lastBgUrl) {
+        lastBgUrl = bgCover;
+        const bgEl = document.getElementById('ambientBg');
+        if (bgEl) {
+          bgEl.classList.add('switching');
+          clearTimeout(bgTimer);
+          bgTimer = setTimeout(() => {
+            bgEl.style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
+            requestAnimationFrame(() => bgEl.classList.remove('switching'));
+          }, 120);
+        }
+      }
+
+      // Update active tile class in-place so CSS elastic transform, opacity & sheen sweep animate smoothly!
+      if (row) {
+        row.querySelectorAll('.tile').forEach((el) => {
+          const isSel = Number(el.dataset.idx) === state.selectedIndex;
+          el.classList.toggle('active', isSel);
+        });
+        const activeEl = row.querySelector('.tile.active');
+        if (activeEl) activeEl.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+      }
+    }
+
+    function selectIndex(idx) {
+      if (!state.games.length) return;
+      const clamped = Math.max(0, Math.min(state.games.length - 1, idx));
+      const changed = clamped !== state.selectedIndex;
+      if (changed) playTone(420, 0.035, 0.04);
+      state.selectedIndex = clamped;
+      const row = document.getElementById('carousel');
+      if (row && row.querySelectorAll('.tile').length === state.games.length) {
+        updateFocusedUi(changed);
+      } else {
+        renderCarousel();
+      }
+    }
+
+    function isGameDownloading(gameId) {
+      return state.activeTask &&
+        state.activeTask.type === 'install' &&
+        (state.activeTask.status === 'running' || state.activeTask.status === 'paused') &&
+        String(state.activeTask.gameId) === String(gameId);
+    }
+
+    function renderCarousel() {
+      const row = document.getElementById('carousel');
+      syncToolbarUi();
+      if (!state.games.length) {
+        document.getElementById('focusedTitle').textContent = (state.allGames || []).length ? 'Sin juegos en este filtro' : 'Conectá tu servidor GameFin';
+        document.getElementById('focusedSub').textContent = (state.allGames || []).length ? 'Probá cambiar el filtro arriba (Todos)' : 'Tocá el ícono rojo de red o el avatar arriba a la izquierda';
+        row.innerHTML = Array.from({ length: 5 }).map(() => '<div class="tile-blank"></div>').join('');
+        return;
+      }
+
+      updateFocusedUi(false);
 
       const tilesHtml = state.games.map((g, idx) => {
         const isSel = idx === state.selectedIndex;
