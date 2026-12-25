@@ -116,9 +116,12 @@ async function main() {
     }
   }
 
-  // 2. Run Steam's exact %command%
+  // 2. Run Steam's exact %command% (ensure cwd matches .exe folder for games using relative asset/shader paths)
   const startMs = Date.now();
+  const exePath = (gameId && reg[gameId]?.exe) || '';
+  const exeDir = exePath && fs.existsSync(exePath) && fs.statSync(exePath).isFile() ? path.dirname(exePath) : '';
   const runRes = spawnSync(cmdParts[0], cmdParts.slice(1), {
+    cwd: exeDir || process.cwd(),
     stdio: 'inherit',
     env: process.env,
   });

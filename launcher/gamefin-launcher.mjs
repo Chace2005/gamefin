@@ -2997,10 +2997,12 @@ const server = http.createServer(async (req, res) => {
         // Non-Steam game: add directly to Steam shortcuts.vdf with the Cloud Sync wrapper in LaunchOptions!
         const exe = entry.exe || entry.dir || '';
         if (!exe) return json({ error: 'Este juego no tiene un ejecutable local vinculado todavía.' }, 400);
+        const exeStat = fs.existsSync(exe) && fs.statSync(exe).isFile();
+        const startDir = exeStat ? path.dirname(exe) : (entry.dir || path.dirname(exe));
         const resObj = addShortcutToSteam({
           appName: entry.title || `Juego #${gameId}`,
           exe,
-          startDir: entry.dir || path.dirname(exe),
+          startDir,
           launchOptions: `${wrapperPath} ${gameId} -- %command%`,
           tags: ['GameFin'],
         });
