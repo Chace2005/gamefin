@@ -76,16 +76,35 @@ export function detectMoonlight() {
   if (cmdExists('moonlight')) {
     return { installed: true, bin: 'moonlight', prefixArgs: [], mode: 'native' };
   }
-  if (cmdExists('flatpak')) {
-    const check = spawnSync('flatpak', ['info', 'com.moonlight_stream.Moonlight'], { stdio: 'ignore' });
-    if (check.status === 0) {
-      return {
-        installed: true,
-        bin: 'flatpak',
-        prefixArgs: ['run', 'com.moonlight_stream.Moonlight'],
-        mode: 'flatpak',
-      };
-    }
+  const mlFlatpakDirs = [
+    '/var/lib/flatpak/app/com.moonlight_stream.Moonlight',
+    path.join(os.homedir(), '.local', 'share', 'flatpak', 'app', 'com.moonlight_stream.Moonlight'),
+  ];
+  if (
+    mlFlatpakDirs.some((d) => fs.existsSync(d)) ||
+    (cmdExists('flatpak') &&
+      (spawnSync('flatpak', ['info', 'com.moonlight_stream.Moonlight'], { stdio: 'ignore' }).status === 0 ||
+        spawnSync('flatpak', ['info', '--user', 'com.moonlight_stream.Moonlight'], { stdio: 'ignore' }).status === 0))
+  ) {
+    return {
+      installed: true,
+      bin: 'flatpak',
+      prefixArgs: ['run', 'com.moonlight_stream.Moonlight'],
+      mode: 'flatpak',
+    };
+  }
+  // Check AppImage locations (Gear Lever / Applications / AppImages)
+  for (const dir of [
+    path.join(os.homedir(), 'AppImages'),
+    path.join(os.homedir(), 'Applications'),
+  ]) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      const hit = fs.readdirSync(dir).find((f) => /moonlight.*\.appimage$/i.test(f));
+      if (hit) {
+        return { installed: true, bin: path.join(dir, hit), prefixArgs: [], mode: 'appimage' };
+      }
+    } catch {}
   }
   return { installed: false, bin: '', prefixArgs: [], mode: 'none' };
 }
@@ -101,6 +120,7 @@ export function detectSunshine() {
     ];
     const appsJsonCandidates = [
       path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Sunshine', 'config', 'apps.json'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Apollo', 'config', 'apps.json'),
       path.join(process.env.APPDATA || '', 'Sunshine', 'apps.json'),
     ];
     const bin = candidates.find((p) => fs.existsSync(p)) || (cmdExists('sunshine') ? 'sunshine' : '');
@@ -109,9 +129,36 @@ export function detectSunshine() {
     return { installed: Boolean(bin), bin, appsJson };
   }
 
-  const appsJson = path.join(os.homedir(), '.config', 'sunshine', 'apps.json');
-  const installed = cmdExists('sunshine') || fs.existsSync(appsJson);
-  return { installed, bin: installed ? 'sunshine' : '', appsJson };
+  // Linux / Bazzite: native binary, Flatpak (system/user), systemd user unit, or existing config
+  const nativeAppsJson = path.join(os.homedir(), '.config', 'sunshine', 'apps.json');
+  const flatpakAppsJson = path.join(
+    os.homedir(),
+    '.var',
+    'app',
+    'dev.lizardbyte.app.Sunshine',
+    'config',
+    'sunshine',
+    'apps.json'
+  );
+  const sunFlatpakDirs = [
+    '/var/lib/flatpak/app/dev.lizardbyte.app.Sunshine',
+    path.join(os.homedir(), '.local', 'share', 'flatpak', 'app', 'dev.lizardbyte.app.Sunshine'),
+  ];
+  const hasNativeBin = cmdExists('sunshine') || fs.existsSync('/usr/bin/sunshine');
+  const hasFlatpak =
+    sunFlatpakDirs.some((d) => fs.existsSync(d)) ||
+    (cmdExists('flatpak') &&
+      (spawnSync('flatpak', ['info', 'dev.lizardbyte.app.Sunshine'], { stdio: 'ignore' }).status === 0 ||
+        spawnSync('flatpak', ['info', '--user', 'dev.lizardbyte.app.Sunshine'], { stdio: 'ignore' }).status === 0));
+  const hasConfig =
+    fs.existsSync(nativeAppsJson) ||
+    fs.existsSync(path.join(os.homedir(), '.config', 'sunshine', 'sunshine.conf')) ||
+    fs.existsSync(flatpakAppsJson);
+
+  const installed = hasNativeBin || hasFlatpak || hasConfig;
+  const appsJson = hasFlatpak && !hasNativeBin && !fs.existsSync(nativeAppsJson) ? flatpakAppsJson : nativeAppsJson;
+  const bin = hasNativeBin ? 'sunshine' : hasFlatpak ? 'flatpak run dev.lizardbyte.app.Sunshine' : '';
+  return { installed, bin, appsJson, mode: hasNativeBin ? 'native' : hasFlatpak ? 'flatpak' : 'none' };
 }
 
 export function getStreamingStatus() {
@@ -374,13 +421,13 @@ export function installStreamingTool(tool) {
     );
   }
 
-  // Bazzite / Linux (Flatpak)
-  if (tool === 'moonlight') {
-    return spawn('flatpak', ['install', '-y', 'flathub', 'com.moonlight_stream.Moonlight'], {
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-  }
-  return spawn('flatpak', ['install', '-y', 'flathub', 'dev.lizardbyte.app.Sunshine'], {
+  // Bazzite / Linux (Flatpak --user avoids polkit/root errors on immutable OS)
+  const appId = tool === 'moonlight' ? 'com.moonlight_stream.Moonlight' : 'dev.lizardbyte.app.Sunshine';
+  const script = [
+    'flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo 2>/dev/null || true',
+    `flatpak install --user --noninteractive -y flathub ${appId} || flatpak install --noninteractive -y flathub ${appId}`,
+  ].join(' && ');
+  return spawn('bash', ['-lc', script], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }

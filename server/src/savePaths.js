@@ -6,7 +6,23 @@ import path from 'node:path';
  * Supports GameFin cross-platform variables: %APPDATA%, %LOCALAPPDATA%, %USERPROFILE%, %DOCUMENTS%, %GAME_DIR%
  */
 export const KNOWN_SAVE_PATHS = [
+  { match: /sparking\s*!?\s*zero|dragon\s*ball.*sparking/i, paths: ['%LOCALAPPDATA%/SparkingZERO/Saved/SaveGames'], note: 'Dragon Ball Sparking! ZERO UE5' },
+  { match: /dragon\s*ball\s*z.*kakarot/i, paths: ['%LOCALAPPDATA%/AT/Saved/SaveGames'], note: 'DBZ Kakarot UE4' },
+  { match: /dragon\s*ball.*fighterz/i, paths: ['%LOCALAPPDATA%/DBFighterZ/Saved/SaveGames'], note: 'DB FighterZ' },
+  { match: /bioshock\s*2/i, paths: ['%DOCUMENTS%/BioshockHD/Bioshock2/SaveGames', '%APPDATA%/Bioshock2/SaveGames'], note: 'BioShock 2' },
+  { match: /bioshock\s*infinite/i, paths: ['%DOCUMENTS%/My Games/BioShock Infinite/XGame/SaveData'], note: 'BioShock Infinite' },
+  { match: /bioshock/i, paths: ['%DOCUMENTS%/BioshockHD/Bioshock/SaveGames', '%APPDATA%/Bioshock/SaveGames'], note: 'BioShock / Remastered' },
+  { match: /silksong/i, paths: ['%USERPROFILE%/AppData/LocalLow/Team Cherry/Hollow Knight Silksong'], note: 'Team Cherry Silksong' },
   { match: /hollow\s*knight/i, paths: ['%USERPROFILE%/AppData/LocalLow/Team Cherry/Hollow Knight'], note: 'Team Cherry LocalLow' },
+  { match: /wukong/i, paths: ['%LOCALAPPDATA%/b1/Saved/SaveGames'], note: 'Black Myth: Wukong' },
+  { match: /spider-?man.*miles/i, paths: ['%DOCUMENTS%/Marvel\'s Spider-Man Miles Morales'], note: 'Insomniac Miles Morales' },
+  { match: /spider-?man/i, paths: ['%DOCUMENTS%/Marvel\'s Spider-Man Remastered'], note: 'Insomniac Spider-Man' },
+  { match: /ghost\s*of\s*tsushima/i, paths: ['%DOCUMENTS%/Ghost of Tsushima DIRECTOR\'S CUT'], note: 'Ghost of Tsushima' },
+  { match: /ragnar[oö]k/i, paths: ['%USERPROFILE%/Saved Games/God of War Ragnarok'], note: 'God of War Ragnarök' },
+  { match: /lies\s*of\s*p/i, paths: ['%LOCALAPPDATA%/LiesofP/Saved/SaveGames'], note: 'Lies of P UE4' },
+  { match: /persona\s*5/i, paths: ['%APPDATA%/SEGA/P5R/Steam'], note: 'Persona 5 Royal' },
+  { match: /persona\s*3/i, paths: ['%APPDATA%/SEGA/P3R/Steam'], note: 'Persona 3 Reload' },
+  { match: /expedition\s*33|clair\s*obscur/i, paths: ['%LOCALAPPDATA%/Sandfall/Saved/SaveGames'], note: 'Expedition 33 UE5' },
   { match: /elden\s*ring/i, paths: ['%APPDATA%/EldenRing'], note: 'FromSoftware AppData' },
   { match: /dark\s*souls\s*3|dark\s*souls\s*iii/i, paths: ['%APPDATA%/DarkSoulsIII'], note: 'FromSoftware AppData' },
   { match: /dark\s*souls\s*remastered/i, paths: ['%DOCUMENTS%/NBGI/DARK SOULS REMASTERED'], note: 'Documents NBGI' },

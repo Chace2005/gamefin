@@ -8,7 +8,23 @@ object SavePathsDb {
     private data class Rule(val regex: Regex, val paths: List<String>, val note: String)
 
     private val knownRules = listOf(
+        Rule(Regex("sparking\\s*!?\\s*zero|dragon\\s*ball.*sparking", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/SparkingZERO/Saved/SaveGames"), "Dragon Ball Sparking! ZERO UE5"),
+        Rule(Regex("dragon\\s*ball\\s*z.*kakarot", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/AT/Saved/SaveGames"), "DBZ Kakarot UE4"),
+        Rule(Regex("dragon\\s*ball.*fighterz", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/DBFighterZ/Saved/SaveGames"), "DB FighterZ"),
+        Rule(Regex("bioshock\\s*2", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/BioshockHD/Bioshock2/SaveGames", "%APPDATA%/Bioshock2/SaveGames"), "BioShock 2"),
+        Rule(Regex("bioshock\\s*infinite", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/My Games/BioShock Infinite/XGame/SaveData"), "BioShock Infinite"),
+        Rule(Regex("bioshock", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/BioshockHD/Bioshock/SaveGames", "%APPDATA%/Bioshock/SaveGames"), "BioShock / Remastered"),
+        Rule(Regex("silksong", RegexOption.IGNORE_CASE), listOf("%USERPROFILE%/AppData/LocalLow/Team Cherry/Hollow Knight Silksong"), "Team Cherry Silksong"),
         Rule(Regex("hollow\\s*knight", RegexOption.IGNORE_CASE), listOf("%USERPROFILE%/AppData/LocalLow/Team Cherry/Hollow Knight"), "Team Cherry LocalLow"),
+        Rule(Regex("wukong", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/b1/Saved/SaveGames"), "Black Myth: Wukong"),
+        Rule(Regex("spider-?man.*miles", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/Marvel's Spider-Man Miles Morales"), "Insomniac Miles Morales"),
+        Rule(Regex("spider-?man", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/Marvel's Spider-Man Remastered"), "Insomniac Spider-Man"),
+        Rule(Regex("ghost\\s*of\\s*tsushima", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/Ghost of Tsushima DIRECTOR'S CUT"), "Ghost of Tsushima"),
+        Rule(Regex("ragnar[oö]k", RegexOption.IGNORE_CASE), listOf("%USERPROFILE%/Saved Games/God of War Ragnarok"), "God of War Ragnarök"),
+        Rule(Regex("lies\\s*of\\s*p", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/LiesofP/Saved/SaveGames"), "Lies of P UE4"),
+        Rule(Regex("persona\\s*5", RegexOption.IGNORE_CASE), listOf("%APPDATA%/SEGA/P5R/Steam"), "Persona 5 Royal"),
+        Rule(Regex("persona\\s*3", RegexOption.IGNORE_CASE), listOf("%APPDATA%/SEGA/P3R/Steam"), "Persona 3 Reload"),
+        Rule(Regex("expedition\\s*33|clair\\s*obscur", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/Sandfall/Saved/SaveGames"), "Expedition 33 UE5"),
         Rule(Regex("elden\\s*ring", RegexOption.IGNORE_CASE), listOf("%APPDATA%/EldenRing"), "FromSoftware AppData"),
         Rule(Regex("dark\\s*souls\\s*(3|iii)", RegexOption.IGNORE_CASE), listOf("%APPDATA%/DarkSoulsIII"), "FromSoftware AppData"),
         Rule(Regex("sekiro", RegexOption.IGNORE_CASE), listOf("%APPDATA%/Sekiro"), "FromSoftware AppData"),

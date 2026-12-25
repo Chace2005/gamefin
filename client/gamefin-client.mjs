@@ -483,22 +483,237 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
   return '';
 }
 
+function detectSteamAppIdFromPath(exeOrDir) {
+  if (!exeOrDir) return '';
+  const norm = exeOrDir.replace(/\\/g, '/');
+  const m = norm.match(/^(.*\/steamapps)\/common\/([^/]+)/i);
+  if (!m) return '';
+  const saDir = m[1];
+  const folderName = m[2].toLowerCase();
+  try {
+    const files = fs.readdirSync(saDir).filter((f) => /^appmanifest_\d+\.acf$/i.test(f));
+    for (const f of files) {
+      const raw = fs.readFileSync(path.join(saDir, f), 'utf8');
+      const installdir = raw.match(/"installdir"\s+"([^"]+)"/i)?.[1] || '';
+      if (installdir.toLowerCase() === folderName) {
+        return raw.match(/"appid"\s+"(\d+)"/i)?.[1] || '';
+      }
+    }
+  } catch {}
+  return '';
+}
+
+function getAllSteamRootsLinux() {
+  const home = os.homedir();
+  return [
+    path.join(home, '.local', 'share', 'Steam'),
+    path.join(home, '.steam', 'steam'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
+  ].filter((d) => fs.existsSync(d));
+}
+
+function dirHasFiles(dir) {
+  try {
+    return fs.readdirSync(dir).some((f) => !f.startsWith('.'));
+  } catch {
+    return false;
+  }
+}
+
+export function autoDiscoverLocalSaveDir(gameTitle = '', gameId = '', entry = {}) {
+  const home = os.homedir();
+  const appId = (entry.storeId && /^\d+$/.test(String(entry.storeId)) ? String(entry.storeId) : '') || detectSteamAppIdFromPath(entry.exe || entry.dir || '');
+  const IGNORE_DIRS = new Set([
+    'microsoft', 'temp', 'cache', 'caches', 'fontconfig', 'mesa_shader_cache', 'nvidia', 'amd',
+    'intel', 'vulkan', 'steam', 'valve', 'd3dscache', 'glcache', 'crashdumps', 'packages',
+    'programs', 'local', 'roaming', 'locallow', 'public', 'default', 'desktop', 'downloads',
+    'music', 'pictures', 'videos', 'templates', 'contacts', 'favorites', 'links', 'searches',
+    'application data', 'local settings', 'my documents', 'my music', 'my pictures', 'my videos',
+    'start menu', 'appdata', 'wine', 'pulse', 'dconf', 'gtk-3.0', 'kde.org',
+  ]);
+
+  // 1. Check portable save folders inside the game directory itself
+  if (entry.dir && fs.existsSync(entry.dir)) {
+    for (const sub of ['Saves', 'saves', 'Save', 'save', 'SaveGames', 'savegames', 'Saved/SaveGames', 'steam_settings']) {
+      const p = path.join(entry.dir, sub);
+      if (fs.existsSync(p) && dirHasFiles(p)) return p;
+    }
+  }
+
+  // 2. Steam Cloud local cache: userdata/<uid>/<appid>/remote
+  if (appId) {
+    const steamRoots = process.platform === 'win32'
+      ? [path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'Steam')]
+      : getAllSteamRootsLinux();
+    for (const sr of steamRoots) {
+      const ud = path.join(sr, 'userdata');
+      if (!fs.existsSync(ud)) continue;
+      try {
+        for (const uid of fs.readdirSync(ud)) {
+          const remoteDir = path.join(ud, uid, appId, 'remote');
+          if (fs.existsSync(remoteDir) && dirHasFiles(remoteDir)) return remoteDir;
+        }
+      } catch {}
+    }
+  }
+
+  // Build normalized search tokens from game title (e.g. "Dragon Ball: Sparking! ZERO" -> ["dragonball", "sparkingzero", "sparking", "dragon"])
+  const cleanFull = String(gameTitle || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const stop = new Set(['the', 'and', 'for', 'with', 'edition', 'remastered', 'definitive', 'goty', 'complete', 'deluxe', 'hd', 'pc', 'game', 'zero']);
+  const tokens = String(gameTitle || '')
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((w) => w.length >= 4 && !stop.has(w));
+
+  const matchesTitle = (folderName) => {
+    const norm = folderName.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!norm || IGNORE_DIRS.has(folderName.toLowerCase())) return false;
+    if (cleanFull.length >= 5 && (norm.includes(cleanFull) || cleanFull.includes(norm) && norm.length >= 5)) return true;
+    return tokens.some((t) => norm.includes(t));
+  };
+
+  const findBestSubInUserRoot = (userRoot, acceptAnyNonSystem = false) => {
+    const subBases = [
+      path.join(userRoot, 'AppData', 'Local'),
+      path.join(userRoot, 'AppData', 'LocalLow'),
+      path.join(userRoot, 'AppData', 'Roaming'),
+      path.join(userRoot, 'Documents', 'My Games'),
+      path.join(userRoot, 'Documents'),
+      path.join(userRoot, 'Saved Games'),
+    ];
+    let anyCandidate = '';
+    for (const base of subBases) {
+      if (!fs.existsSync(base)) continue;
+      let entries;
+      try { entries = fs.readdirSync(base, { withFileTypes: true }); } catch { continue; }
+      for (const ent of entries) {
+        if (!ent.isDirectory() || ent.name.startsWith('.') || IGNORE_DIRS.has(ent.name.toLowerCase())) continue;
+        const full = path.join(base, ent.name);
+        // Check UE4/UE5 Saved/SaveGames pattern inside matching folder
+        const ueSave = path.join(full, 'Saved', 'SaveGames');
+        if (matchesTitle(ent.name)) {
+          if (fs.existsSync(ueSave)) return ueSave;
+          if (dirHasFiles(full)) return full;
+        }
+        // Check 1 level deeper (e.g. AppData/LocalLow/Team Cherry/Hollow Knight)
+        try {
+          for (const sub of fs.readdirSync(full, { withFileTypes: true })) {
+            if (!sub.isDirectory()) continue;
+            if (matchesTitle(sub.name)) {
+              const subFull = path.join(full, sub.name);
+              const subUe = path.join(subFull, 'Saved', 'SaveGames');
+              if (fs.existsSync(subUe)) return subUe;
+              if (dirHasFiles(subFull)) return subFull;
+            }
+          }
+        } catch {}
+        if (acceptAnyNonSystem && !anyCandidate && dirHasFiles(full)) {
+          anyCandidate = fs.existsSync(ueSave) ? ueSave : full;
+        }
+      }
+    }
+    return anyCandidate;
+  };
+
+  if (process.platform === 'linux') {
+    const steamAppsDirs = new Set();
+    for (const sr of getAllSteamRootsLinux()) {
+      const sa = path.join(sr, 'steamapps');
+      if (fs.existsSync(sa)) {
+        steamAppsDirs.add(sa);
+        const vdf = path.join(sa, 'libraryfolders.vdf');
+        if (fs.existsSync(vdf)) {
+          try {
+            for (const m of fs.readFileSync(vdf, 'utf8').matchAll(/"path"\s+"([^"]+)"/g)) {
+              const extraSa = path.join(m[1], 'steamapps');
+              if (fs.existsSync(extraSa)) steamAppsDirs.add(extraSa);
+            }
+          } catch {}
+        }
+      }
+    }
+
+    // 3a. Exact Proton prefix for this Steam AppID (accept any non-system game folder inside its own prefix!)
+    if (appId) {
+      for (const sa of steamAppsDirs) {
+        const uRoot = path.join(sa, 'compatdata', appId, 'pfx', 'drive_c', 'users', 'steamuser');
+        if (fs.existsSync(uRoot)) {
+          const hit = findBestSubInUserRoot(uRoot, true);
+          if (hit) return hit;
+        }
+      }
+    }
+
+    // 3b. Scan all Proton prefixes + Heroic prefixes by title match
+    for (const sa of steamAppsDirs) {
+      const compat = path.join(sa, 'compatdata');
+      if (!fs.existsSync(compat)) continue;
+      try {
+        for (const ent of fs.readdirSync(compat, { withFileTypes: true })) {
+          if (!ent.isDirectory()) continue;
+          const uRoot = path.join(compat, ent.name, 'pfx', 'drive_c', 'users', 'steamuser');
+          if (!fs.existsSync(uRoot)) continue;
+          const hit = findBestSubInUserRoot(uRoot, false);
+          if (hit) return hit;
+        }
+      } catch {}
+    }
+
+    // 3c. Native Linux saves (~/.config, ~/.local/share, ~/.config/unity3d)
+    for (const base of [path.join(home, '.config', 'unity3d'), path.join(home, '.local', 'share'), path.join(home, '.config')]) {
+      if (!fs.existsSync(base)) continue;
+      try {
+        for (const ent of fs.readdirSync(base, { withFileTypes: true })) {
+          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          if (matchesTitle(ent.name) && dirHasFiles(path.join(base, ent.name))) {
+            return path.join(base, ent.name);
+          }
+        }
+      } catch {}
+    }
+  } else if (process.platform === 'win32') {
+    const hit = findBestSubInUserRoot(home, false);
+    if (hit) return hit;
+  }
+
+  return '';
+}
+
 async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
   const reg = loadRegistry();
   const entry = reg[String(gameId)] || {};
   const gameDir = entry.dir || '';
 
-  const rawHint = explicitPath || (gameObj || (await fetchJson(`/api/games/${gameId}`)).game)?.save_path_hint || entry.savePath || '';
-  if (!rawHint) return '';
+  const game = gameObj || (await fetchJson(`/api/games/${gameId}`).catch(() => ({}))).game || {};
+  const rawHint = explicitPath || game.save_path_hint || entry.savePath || '';
 
-  const nativeExpanded = expandSavePath(rawHint, gameDir);
-  if (fs.existsSync(nativeExpanded)) return nativeExpanded;
+  if (rawHint) {
+    const nativeExpanded = expandSavePath(rawHint, gameDir);
+    if (fs.existsSync(nativeExpanded)) return nativeExpanded;
 
-  // On Bazzite/Linux, search inside Proton (Steam compatdata), Heroic, and Wine prefixes!
-  const protonPath = findProtonSavePathOnLinux(rawHint, gameId, entry);
-  if (protonPath) return protonPath;
+    // On Bazzite/Linux, search inside Proton (Steam compatdata), Heroic, and Wine prefixes!
+    const protonPath = findProtonSavePathOnLinux(rawHint, gameId, {
+      ...entry,
+      storeId: entry.storeId || detectSteamAppIdFromPath(entry.exe || gameDir),
+    });
+    if (protonPath && fs.existsSync(protonPath)) return protonPath;
+  }
 
-  return nativeExpanded;
+  // Smart local auto-discovery (Steam userdata, Proton compatdata, Heroic, native Linux, Windows)
+  const discovered = autoDiscoverLocalSaveDir(game.title || entry.title || '', gameId, entry);
+  if (discovered) {
+    console.log(`🔎 Carpeta de saves autodetectada en este equipo: ${discovered}`);
+    reg[String(gameId)] = { ...entry, savePath: discovered };
+    saveRegistry(reg);
+    return discovered;
+  }
+
+  if (rawHint) {
+    const protonFallback = findProtonSavePathOnLinux(rawHint, gameId, entry);
+    if (protonFallback) return protonFallback;
+    return expandSavePath(rawHint, gameDir);
+  }
+  return '';
 }
 
 async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes }) {
@@ -813,23 +1028,55 @@ async function cmdPlay() {
 
   let spawnEnv = { ...process.env };
   const hasCmd = (c) => spawnSync('which', [c], { stdio: 'ignore' }).status === 0;
+  let launchedViaSteam = false;
+  let steamAppId =
+    entry.store === 'Steam' && entry.storeId && /^\d+$/.test(String(entry.storeId))
+      ? String(entry.storeId)
+      : detectSteamAppIdFromPath(exePath);
 
-  if (process.platform === 'linux' && entry.store === 'Steam' && entry.storeId && /^\d+$/.test(String(entry.storeId))) {
-    console.log(`🎮 Steam detectado (AppID ${entry.storeId}): lanzando vía Steam...`);
+  // Support Bazzite/Linux .desktop shortcuts (e.g. Desktop icons created by Steam/Heroic/Lutris)
+  if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.desktop' && fs.existsSync(exePath)) {
+    try {
+      const desktopTxt = fs.readFileSync(exePath, 'utf8');
+      const steamUri = desktopTxt.match(/steam:\/\/rungameid\/(\d+)/i)?.[1];
+      if (steamUri) {
+        steamAppId = steamUri;
+      } else {
+        const execLine = desktopTxt.match(/^Exec=(.+)$/m)?.[1]?.replace(/%[uUfFk]/g, '').trim();
+        if (execLine) {
+          console.log(`🐧 Acceso directo .desktop detectado: ${execLine}`);
+          spawnBin = 'bash';
+          spawnArgs = ['-lc', execLine];
+        }
+      }
+    } catch {}
+  }
+
+  if (process.platform === 'linux' && steamAppId) {
+    launchedViaSteam = true;
+    console.log(`🎮 Steam detectado (AppID ${steamAppId}): lanzando vía Steam...`);
     if (hasCmd('steam')) {
       spawnBin = 'steam';
-      spawnArgs = ['-applaunch', String(entry.storeId)];
-    } else if (hasCmd('flatpak')) {
+      spawnArgs = ['-applaunch', steamAppId];
+    } else if (hasCmd('flatpak') && spawnSync('flatpak', ['info', 'com.valvesoftware.Steam'], { stdio: 'ignore' }).status === 0) {
       spawnBin = 'flatpak';
-      spawnArgs = ['run', 'com.valvesoftware.Steam', '-applaunch', String(entry.storeId)];
+      spawnArgs = ['run', 'com.valvesoftware.Steam', '-applaunch', steamAppId];
     } else {
       spawnBin = 'xdg-open';
-      spawnArgs = [`steam://rungameid/${entry.storeId}`];
+      spawnArgs = [`steam://rungameid/${steamAppId}`];
     }
   } else if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.exe') {
     const winePrefix = getWinePrefixForGame(gameId);
     fs.mkdirSync(winePrefix, { recursive: true });
     spawnEnv.WINEPREFIX = winePrefix;
+    // Pass SteamAppId if steam_appid.txt is present in the game directory
+    const appIdTxt = path.join(path.dirname(exePath), 'steam_appid.txt');
+    if (fs.existsSync(appIdTxt)) {
+      try {
+        const idVal = fs.readFileSync(appIdTxt, 'utf8').trim();
+        if (/^\d+$/.test(idVal)) spawnEnv.SteamAppId = idVal;
+      } catch {}
+    }
 
     const findProtonBin = () => {
       const home = os.homedir();
@@ -883,13 +1130,35 @@ async function cmdPlay() {
   }
 
   const res = spawnSync(spawnBin, spawnArgs, {
-    cwd: path.dirname(exePath),
+    cwd: fs.existsSync(path.dirname(exePath)) ? path.dirname(exePath) : os.homedir(),
     env: spawnEnv,
     stdio: 'inherit',
     shell: process.platform === 'win32' && path.extname(exePath).toLowerCase() === '.bat',
   });
   if (res.error) {
     throw new Error(`No se pudo ejecutar ${exePath}: ${res.error.message}`);
+  }
+
+  // When launched via `steam -applaunch`, Steam returns immediately while the game boots in background.
+  // Wait for the game process to appear and exit so Cloud Save Push runs AFTER the session ends!
+  if (launchedViaSteam && process.platform === 'linux' && hasCmd('pgrep')) {
+    const exeBase = path.basename(exePath, path.extname(exePath));
+    const watchPattern = exeBase && exeBase.length >= 4 && !/\.desktop$/i.test(exePath) ? exeBase : `AppId=${steamAppId}`;
+    console.log(`⏳ Esperando que cierre el juego en Steam (${watchPattern}) para subir tu partida...`);
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    let seenRunning = false;
+    for (let i = 0; i < 20; i += 1) {
+      await sleep(1500);
+      if (spawnSync('pgrep', ['-fi', watchPattern], { stdio: 'ignore' }).status === 0) {
+        seenRunning = true;
+        break;
+      }
+    }
+    if (seenRunning) {
+      while (spawnSync('pgrep', ['-fi', watchPattern], { stdio: 'ignore' }).status === 0) {
+        await sleep(3000);
+      }
+    }
   }
   const elapsedSeconds = Math.max(1, Math.round((Date.now() - startTime) / 1000));
   const minutes = Math.max(1, Math.round(elapsedSeconds / 60));

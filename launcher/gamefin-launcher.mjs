@@ -1342,6 +1342,14 @@ const HTML_UI = `<!doctype html>
             <input id="optCoverUrlInput" type="url" placeholder="URL de carátula personalizada (opcional)" />
             <button class="action-btn" onclick="saveLauncherGameMeta()">💾 Guardar cambios</button>
           </div>
+          <div style="border-top:1px solid var(--hyb-separator);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+            <strong style="font-size:13px;color:var(--hyb-cyan)">💾 Partidas Guardadas (Auto-detección Proton / Steam / Windows)</strong>
+            <div class="field-row">
+              <input id="optSavePathInput" type="text" placeholder="Ruta de saves (vacío = autodetección automática en Proton/Steam/PC)" />
+              <button class="action-btn sec" onclick="closeModals();runAction('save-push', optionGameId)">⬆ Subir save ahora</button>
+              <button class="action-btn sec" onclick="closeModals();runAction('save-pull', optionGameId)">⬇ Bajar save</button>
+            </div>
+          </div>
           <div id="optSaveMsg" style="font-size:12px;color:#34d399"></div>
         </div>
       </div>
@@ -2020,6 +2028,8 @@ const HTML_UI = `<!doctype html>
       document.getElementById('optPlatformInput').value = g.platform || 'PC';
       document.getElementById('optCollectionInput').value = g.collection_tag || '';
       document.getElementById('optCoverUrlInput').value = g.cover_url || '';
+      const spEl = document.getElementById('optSavePathInput');
+      if (spEl) spEl.value = g.save_path_hint || state.installed[String(g.id)]?.savePath || '';
       document.getElementById('optSaveMsg').textContent = '';
       document.getElementById('optUninstallBtn').style.display = isInst ? 'inline-flex' : 'none';
       openModal('gameOptionsModal');
@@ -2081,6 +2091,7 @@ const HTML_UI = `<!doctype html>
     async function saveLauncherGameMeta() {
       if (!optionGameId) return;
       document.getElementById('optSaveMsg').textContent = 'Guardando...';
+      const spEl = document.getElementById('optSavePathInput');
       const res = await api('/launcher/api/games/' + optionGameId, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
@@ -2089,6 +2100,7 @@ const HTML_UI = `<!doctype html>
           platform: document.getElementById('optPlatformInput').value.trim() || 'PC',
           collection_tag: document.getElementById('optCollectionInput').value,
           cover_url: document.getElementById('optCoverUrlInput').value.trim(),
+          save_path_hint: spEl ? spEl.value.trim() : undefined,
         }),
       });
       if (res.error) {
