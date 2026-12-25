@@ -183,12 +183,21 @@
                 android:textSize="13sp" />
 
             <Button
-                android:id="@+id/btnPickLibraryFolder"
+                android:id="@+id/btnPickUsbSystem"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
+                android:backgroundTint="#059669"
+                android:text="🔌 Selector de Android (Disco USB Externo)"
+                android:textColor="#FFFFFF" />
+
+            <Button
+                android:id="@+id/btnPickLibraryFolder"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
                 android:backgroundTint="#0284C7"
-                android:text="📂 Seleccionar carpeta de juegos"
+                android:text="📂 Explorador interno / Ruta manual"
                 android:textColor="#FFFFFF" />
         </LinearLayout>
 
@@ -214,7 +223,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Versión instalada: v0.8.1"
+                android:text="Versión instalada: v0.8.2"
                 android:textColor="#94A3B8"
                 android:textSize="13sp" />
 

@@ -16,6 +16,7 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -31,6 +32,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvPermissionStatus: TextView
     private lateinit var btnGrantStorage: Button
     private lateinit var btnRefreshDrives: Button
+    private lateinit var btnPickUsbSystem: Button
     private lateinit var btnPickLibraryFolder: Button
     private lateinit var tvDrivesList: TextView
     private lateinit var tvUpdateStatus: TextView
@@ -39,6 +41,23 @@ class MainActivity : AppCompatActivity() {
     private var pendingApkUrl: String = ""
     private var pendingDownloadedApk: File? = null
     private var waitingInstallPermission: Boolean = false
+
+    private val safTreeLauncher = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri == null) return@registerForActivityResult
+        runCatching {
+            contentResolver.takePersistableUriPermission(
+                treeUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        }.onFailure {
+            runCatching {
+                contentResolver.takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }
+        val (resolvedPath, suggestedName) = StorageHelper.resolvePickedTreeUri(this, treeUri)
+        refreshDrives()
+        showAddLibraryConfirmDialog(resolvedPath, suggestedName)
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         tvPermissionStatus = findViewById(R.id.tvPermissionStatus)
         btnGrantStorage = findViewById(R.id.btnGrantStorage)
         btnRefreshDrives = findViewById(R.id.btnRefreshDrives)
+        btnPickUsbSystem = findViewById(R.id.btnPickUsbSystem)
         btnPickLibraryFolder = findViewById(R.id.btnPickLibraryFolder)
         tvDrivesList = findViewById(R.id.tvDrivesList)
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
@@ -85,9 +105,21 @@ class MainActivity : AppCompatActivity() {
 
         btnGrantStorage.setOnClickListener { requestStorageAccess() }
         btnRefreshDrives.setOnClickListener { refreshDrives() }
+        btnPickUsbSystem.setOnClickListener {
+            try {
+                Toast.makeText(
+                    this,
+                    "Tocá ☰ arriba a la izquierda en Archivos, elegí tu Disco USB y pulsá 'Usar esta carpeta'",
+                    Toast.LENGTH_LONG
+                ).show()
+                safTreeLauncher.launch(null)
+            } catch (e: Exception) {
+                Toast.makeText(this, "No se pudo abrir el selector del sistema: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
         btnPickLibraryFolder.setOnClickListener {
             if (!hasStoragePermission()) {
-                Toast.makeText(this, "Concedé primero 'Acceso a archivos' para explorar tu disco USB.", Toast.LENGTH_LONG).show()
+                Toast.makeText(this, "Concedé primero 'Acceso a archivos' para explorar.", Toast.LENGTH_LONG).show()
                 requestStorageAccess()
             } else {
                 showFolderBrowserDialog("")
@@ -268,65 +300,118 @@ class MainActivity : AppCompatActivity() {
     private fun showFolderBrowserDialog(currentPath: String) {
         val volumes = StorageHelper.detectVolumes(this)
         if (currentPath.isBlank()) {
-            if (volumes.isEmpty()) {
-                Toast.makeText(this, "No se detectaron discos. Conectá tu USB y tocá Actualizar.", Toast.LENGTH_LONG).show()
-                return
+            val actions = mutableListOf<Pair<String, () -> Unit>>()
+            actions.add("🔌 Abrir selector de Android (Disco USB / OTG)" to {
+                safTreeLauncher.launch(null)
+            })
+            volumes.forEach { v ->
+                val icon = if (v.kind == "usb") "💾" else "📱"
+                val shortPath = if (StorageHelper.isContentUri(v.path)) "(USB SAF autorizado)" else v.path
+                actions.add("$icon ${v.name}\n$shortPath" to {
+                    showFolderBrowserDialog(v.path)
+                })
             }
-            val labels = volumes.map { v ->
-                val icon = if (v.kind == "usb") "🔌" else "📱"
-                "$icon ${v.name}\n${v.path}"
-            }.toTypedArray()
+            actions.add("⌨ Escribir / pegar ruta manual (ej. Jellyfin / Termux)" to {
+                showManualPathDialog()
+            })
 
             AlertDialog.Builder(this)
-                .setTitle("Elegí un disco")
-                .setItems(labels) { _, which ->
-                    showFolderBrowserDialog(volumes[which].path)
+                .setTitle("Elegí un disco o método")
+                .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                    actions[which].second.invoke()
                 }
                 .setNegativeButton("Cancelar", null)
                 .show()
             return
         }
 
-        val dir = File(currentPath)
-        val children = dir.listFiles()
-        if (children == null) {
-            Toast.makeText(this, "Sin permiso para leer ${dir.absolutePath}. Concedé acceso a archivos.", Toast.LENGTH_LONG).show()
+        val (code, payload) = StorageHelper.browseJson(this, currentPath)
+        if (code !in 200..299) {
+            Toast.makeText(this, payload.optString("error", "No se pudo abrir la carpeta."), Toast.LENGTH_LONG).show()
             return
         }
-        val subDirs = children
-            .filter { it.isDirectory && !it.name.startsWith(".") }
-            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
 
-        val isRoot = volumes.any { it.path == dir.absolutePath } || dir.parentFile == null
+        val curResolved = payload.optString("current_path", currentPath)
+        val parentPath = payload.optString("parent_path", "")
+        val entries = payload.optJSONArray("entries")
+
         val actions = mutableListOf<Pair<String, () -> Unit>>()
         actions.add("⬆ .. (Volver / Elegir otro disco)" to {
-            val next = if (isRoot) "" else (dir.parentFile?.absolutePath ?: "")
-            showFolderBrowserDialog(next)
+            showFolderBrowserDialog(parentPath)
         })
         actions.add("➕ Crear carpeta nueva aquí..." to {
-            showCreateFolderDialog(dir)
+            showCreateFolderDialog(curResolved)
         })
-        subDirs.forEach { sub ->
-            val count = sub.listFiles()?.count { !it.name.startsWith(".") } ?: 0
-            actions.add("📁 ${sub.name}  ($count elem.)" to {
-                showFolderBrowserDialog(sub.absolutePath)
-            })
+        if (entries != null) {
+            for (i in 0 until entries.length()) {
+                val ent = entries.getJSONObject(i)
+                val name = ent.optString("name", "Carpeta")
+                val path = ent.optString("path", "")
+                val cnt = if (ent.isNull("item_count")) "" else "  (${ent.optInt("item_count")} elem.)"
+                actions.add("📁 $name$cnt" to {
+                    showFolderBrowserDialog(path)
+                })
+            }
         }
 
-        val itemLabels = actions.map { it.first }.toTypedArray()
+        val titleLabel = if (StorageHelper.isContentUri(curResolved)) {
+            "📂 USB SAF: ${StorageHelper.getSafInfo(this, curResolved)?.name ?: "Carpeta"}"
+        } else {
+            "📂 $curResolved"
+        }
+        val defaultName = if (StorageHelper.isContentUri(curResolved)) {
+            StorageHelper.getSafInfo(this, curResolved)?.name ?: "Juegos USB"
+        } else {
+            File(curResolved).name.ifBlank { "Juegos" }
+        }
+
         AlertDialog.Builder(this)
-            .setTitle("📂 ${dir.absolutePath}")
-            .setItems(itemLabels) { _, which ->
+            .setTitle(titleLabel)
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
                 actions[which].second.invoke()
             }
             .setPositiveButton("✓ Usar esta carpeta") { _, _ ->
-                showAddLibraryConfirmDialog(dir)
+                showAddLibraryConfirmDialog(curResolved, defaultName)
             }
             .setNegativeButton("Cancelar", null)
             .show()
     }
 
-    private fun showCreateFolderDialog(parentDir: File) {
+    private fun showManualPathDialog() {
+        val pathInput = EditText(this).apply {
+            hint = "Ej: /storage/1234-5678/Juegos"
+            setText("/storage/")
+        }
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+            addView(pathInput)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Pegá la ruta exacta de tu disco")
+            .setView(wrap)
+            .setPositiveButton("Explorar / Agregar") { _, _ ->
+                val raw = pathInput.text.toString().trim()
+                if (raw.isNotEmpty()) {
+                    val f = File(raw)
+                    if (f.exists() && f.isDirectory) {
+                        StorageHelper.saveCustomRoot(this, f.absolutePath)
+                        refreshDrives()
+                        showFolderBrowserDialog(f.absolutePath)
+                    } else {
+                        Toast.makeText(
+                            this,
+                            "Android no ve '$raw' directo. Probá el botón verde '🔌 Selector de Android (Disco USB Externo)'.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showCreateFolderDialog(parentPath: String) {
         val input = EditText(this).apply {
             hint = "Ej: Juegos PC, PS2, Switch"
             setText("Juegos PC")
@@ -337,28 +422,28 @@ class MainActivity : AppCompatActivity() {
             addView(input)
         }
         AlertDialog.Builder(this)
-            .setTitle("Nueva carpeta en ${parentDir.name}")
+            .setTitle("Crear nueva carpeta")
             .setView(wrap)
             .setPositiveButton("Crear") { _, _ ->
                 val name = input.text.toString().trim()
-                val (code, res) = StorageHelper.mkdirJson(parentDir.absolutePath, name)
+                val (code, res) = StorageHelper.mkdirJson(this, parentPath, name)
                 if (code in 200..299) {
-                    showFolderBrowserDialog(res.optString("path", parentDir.absolutePath))
+                    showFolderBrowserDialog(res.optString("path", parentPath))
                 } else {
                     Toast.makeText(this, res.optString("error", "No se pudo crear"), Toast.LENGTH_LONG).show()
-                    showFolderBrowserDialog(parentDir.absolutePath)
+                    showFolderBrowserDialog(parentPath)
                 }
             }
             .setNegativeButton("Volver") { _, _ ->
-                showFolderBrowserDialog(parentDir.absolutePath)
+                showFolderBrowserDialog(parentPath)
             }
             .show()
     }
 
-    private fun showAddLibraryConfirmDialog(chosenDir: File) {
+    private fun showAddLibraryConfirmDialog(chosenPath: String, suggestedName: String) {
         val nameInput = EditText(this).apply {
             hint = "Nombre de la biblioteca (ej: Juegos PC)"
-            setText(chosenDir.name.ifBlank { "Juegos" })
+            setText(suggestedName.ifBlank { "Juegos" })
         }
         val platformInput = EditText(this).apply {
             hint = "Plataforma opcional (ej: PC, PS2, Switch)"
@@ -369,17 +454,21 @@ class MainActivity : AppCompatActivity() {
             addView(nameInput)
             addView(platformInput)
         }
+        val shortTitle = if (StorageHelper.isContentUri(chosenPath)) "USB SAF ($suggestedName)" else chosenPath
         AlertDialog.Builder(this)
-            .setTitle("Agregar biblioteca:\n${chosenDir.absolutePath}")
+            .setTitle("Agregar biblioteca:\n$shortTitle")
             .setView(wrap)
             .setPositiveButton("Agregar y escanear") { _, _ ->
-                val libName = nameInput.text.toString().trim().ifBlank { chosenDir.name.ifBlank { "Juegos" } }
+                val libName = nameInput.text.toString().trim().ifBlank { suggestedName.ifBlank { "Juegos" } }
                 val platform = platformInput.text.toString().trim()
                 val kind = if (platform.isNotBlank() && !platform.equals("PC", ignoreCase = true)) "rom" else "mixed"
                 Thread {
                     try {
+                        if (!StorageHelper.isContentUri(chosenPath)) {
+                            StorageHelper.saveCustomRoot(applicationContext, chosenPath)
+                        }
                         GameFinDb(applicationContext).use { db ->
-                            val id = db.insertLibrary(libName, chosenDir.absolutePath, kind, platform)
+                            val id = db.insertLibrary(libName, chosenPath, kind, platform)
                             val scan = LibraryScanner.scanLibrary(db, id)
                             val total = scan.optInt("total", 0)
                             runOnUiThread {

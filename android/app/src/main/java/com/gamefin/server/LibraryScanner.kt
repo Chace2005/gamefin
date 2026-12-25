@@ -109,6 +109,15 @@ object LibraryScanner {
         return name.ifBlank { rawName }
     }
 
+    private fun sortIndexedFiles(files: MutableList<IndexedFile>): List<IndexedFile> {
+        val roleWeight = mapOf(
+            "installer" to 1, "iso" to 2, "rom" to 3, "main" to 4,
+            "archive" to 5, "dlc" to 6, "patch" to 7, "other" to 8
+        )
+        files.sortWith(compareBy<IndexedFile> { roleWeight[it.role] ?: 9 }.thenByDescending { it.sizeBytes })
+        return files.take(MAX_INDEXED_FILES)
+    }
+
     private fun walkDir(rootDir: File, libraryKind: String): Triple<Long, List<IndexedFile>, String> {
         var totalSize = 0L
         val files = mutableListOf<IndexedFile>()
@@ -143,17 +152,51 @@ object LibraryScanner {
             }
         }
 
-        val roleWeight = mapOf(
-            "installer" to 1, "iso" to 2, "rom" to 3, "main" to 4,
-            "archive" to 5, "dlc" to 6, "patch" to 7, "other" to 8
-        )
-        files.sortWith(compareBy<IndexedFile> { roleWeight[it.role] ?: 9 }.thenByDescending { it.sizeBytes })
-        return Triple(totalSize, files.take(MAX_INDEXED_FILES), localCoverPath)
+        return Triple(totalSize, sortIndexedFiles(files), localCoverPath)
+    }
+
+    private fun walkSafDir(
+        context: android.content.Context,
+        rootUriStr: String,
+        libraryKind: String
+    ): Triple<Long, List<IndexedFile>, String> {
+        var totalSize = 0L
+        val files = mutableListOf<IndexedFile>()
+        var localCoverPath = ""
+
+        // Stack holds (dirUri, relativePrefix, depth)
+        val stack = ArrayDeque<Triple<String, String, Int>>()
+        stack.addLast(Triple(rootUriStr, "", 0))
+
+        while (stack.isNotEmpty()) {
+            val (dirUri, relPrefix, depth) = stack.removeLast()
+            val children = StorageHelper.listSafChildren(context, dirUri)
+            for (child in children) {
+                if (child.name.startsWith(".")) continue
+                val relPath = if (relPrefix.isEmpty()) child.name else "$relPrefix/${child.name}"
+                if (child.isDir) {
+                    if (depth < 6) stack.addLast(Triple(child.uri, relPath, depth + 1))
+                } else {
+                    totalSize += child.size
+                    val ext = extOf(child.name)
+                    if (localCoverPath.isEmpty() && depth <= 1 && imageExts.contains(ext) && coverRegex.matches(child.name)) {
+                        localCoverPath = child.uri
+                    }
+                    val role = classifyRole(relPath, child.name, ext, libraryKind)
+                    if (files.size < MAX_INDEXED_FILES || role != "other") {
+                        files.add(IndexedFile(relPath, child.uri, child.name, ext, role, child.size))
+                    }
+                }
+            }
+        }
+
+        return Triple(totalSize, sortIndexedFiles(files), localCoverPath)
     }
 
     fun scanLibrary(db: GameFinDb, libraryId: Long): JSONObject {
         val lib = db.getLibrary(libraryId) ?: throw IllegalArgumentException("Biblioteca $libraryId no encontrada.")
-        if (lib.optString("kind") == "external" || lib.optString("path") == "__external__") {
+        val rawLibPath = lib.optString("path", "")
+        if (lib.optString("kind") == "external" || rawLibPath == "__external__") {
             return JSONObject().apply {
                 put("libraryId", libraryId)
                 put("libraryName", lib.optString("name", "Juegos Externos"))
@@ -163,14 +206,61 @@ object LibraryScanner {
                 put("total", 0)
             }
         }
-        val libDir = File(lib.getString("path"))
-        if (!libDir.exists() || !libDir.isDirectory) {
-            throw IllegalStateException("La ruta de la biblioteca no existe o no es accesible: ${libDir.absolutePath}")
-        }
 
         val kind = lib.optString("kind", "mixed")
         val platformHint = lib.optString("platform_hint", "")
-        val entries = libDir.listFiles() ?: emptyArray()
+        val isSaf = StorageHelper.isContentUri(rawLibPath)
+
+        data class TopCandidate(
+            val name: String,
+            val absPath: String,
+            val entryType: String,
+            val totalSize: Long,
+            val files: List<IndexedFile>,
+            val localCoverPath: String
+        )
+
+        val candidates = mutableListOf<TopCandidate>()
+        if (isSaf) {
+            val safRoot = StorageHelper.getSafInfo(db.appContext, rawLibPath)
+            if (safRoot == null || !safRoot.isDir) {
+                throw IllegalStateException("El disco USB SAF no está conectado o perdió permiso: $rawLibPath")
+            }
+            for (child in StorageHelper.listSafChildren(db.appContext, rawLibPath)) {
+                if (child.name.startsWith(".")) continue
+                if (child.isDir) {
+                    val walked = walkSafDir(db.appContext, child.uri, kind)
+                    candidates.add(TopCandidate(child.name, child.uri, "dir", walked.first, walked.second, walked.third))
+                } else {
+                    val ext = extOf(child.name)
+                    if (!isRecognizedSingleFile(ext)) continue
+                    val role = classifyRole(child.name, child.name, ext, kind)
+                    val single = listOf(IndexedFile(child.name, child.uri, child.name, ext, role, child.size))
+                    candidates.add(TopCandidate(child.name, child.uri, "file", child.size, single, ""))
+                }
+            }
+        } else {
+            val libDir = File(rawLibPath)
+            if (!libDir.exists() || !libDir.isDirectory) {
+                throw IllegalStateException("La ruta de la biblioteca no existe o no es accesible: ${libDir.absolutePath}")
+            }
+            val entries = libDir.listFiles() ?: emptyArray()
+            for (entry in entries) {
+                if (entry.name.startsWith(".")) continue
+                if (entry.isDirectory) {
+                    val walked = walkDir(entry, kind)
+                    candidates.add(TopCandidate(entry.name, entry.absolutePath, "dir", walked.first, walked.second, walked.third))
+                } else if (entry.isFile) {
+                    val ext = extOf(entry.name)
+                    if (!isRecognizedSingleFile(ext)) continue
+                    val size = entry.length()
+                    val role = classifyRole(entry.name, entry.name, ext, kind)
+                    val single = listOf(IndexedFile(entry.name, entry.absolutePath, entry.name, ext, role, size))
+                    candidates.add(TopCandidate(entry.name, entry.absolutePath, "file", size, single, ""))
+                }
+            }
+        }
+
         val seenPaths = mutableSetOf<String>()
         var added = 0
         var updated = 0
@@ -178,31 +268,13 @@ object LibraryScanner {
         val wdb = db.writableDatabase
         wdb.beginTransaction()
         try {
-            for (entry in entries) {
-                if (entry.name.startsWith(".")) continue
-                val absPath = entry.absolutePath
-                val entryType: String
-                val totalSize: Long
-                val files: List<IndexedFile>
-                val localCoverPath: String
-
-                if (entry.isDirectory) {
-                    entryType = "dir"
-                    val walked = walkDir(entry, kind)
-                    totalSize = walked.first
-                    files = walked.second
-                    localCoverPath = walked.third
-                } else if (entry.isFile) {
-                    val ext = extOf(entry.name)
-                    if (!isRecognizedSingleFile(ext)) continue
-                    entryType = "file"
-                    totalSize = entry.length()
-                    val role = classifyRole(entry.name, entry.name, ext, kind)
-                    files = listOf(IndexedFile(entry.name, absPath, entry.name, ext, role, totalSize))
-                    localCoverPath = ""
-                } else {
-                    continue
-                }
+            for (cand in candidates) {
+                val absPath = cand.absPath
+                val entryType = cand.entryType
+                val totalSize = cand.totalSize
+                val files = cand.files
+                val localCoverPath = cand.localCoverPath
+                val entryName = cand.name
 
                 seenPaths.add(absPath)
                 val (gameType, platform) = inferTypeAndPlatform(files, kind, platformHint)
@@ -226,8 +298,8 @@ object LibraryScanner {
                 } else {
                     val cv = ContentValues().apply {
                         put("library_id", libraryId)
-                        put("title", cleanTitle(entry.name))
-                        put("rel_path", entry.name)
+                        put("title", cleanTitle(entryName))
+                        put("rel_path", entryName)
                         put("abs_path", absPath)
                         put("entry_type", entryType)
                         put("game_type", gameType)

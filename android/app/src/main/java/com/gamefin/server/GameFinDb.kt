@@ -15,6 +15,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     null,
     4
 ) {
+    val appContext: Context = context.applicationContext
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)

@@ -55,16 +55,22 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
   function pickFolderPath(chosenPath, folderLabel = '') {
     setLibPath(chosenPath);
     if (!name.trim()) {
+      let decoded = chosenPath;
+      try {
+        if (chosenPath.startsWith('content://')) {
+          decoded = decodeURIComponent(chosenPath).split(':').pop() || 'Juegos USB';
+        }
+      } catch {}
       const base =
         folderLabel ||
-        chosenPath
+        decoded
           .replace(/[/\\]+$/, '')
           .split(/[/\\]/)
           .pop() ||
         'Juegos';
       setName(base);
     }
-    setMessage(`✓ Carpeta seleccionada: ${chosenPath}`);
+    setMessage(`✓ Carpeta seleccionada: ${folderLabel || chosenPath}`);
   }
 
   async function handleCreateSubfolder() {
@@ -210,6 +216,12 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
                     </button>
                   ))}
                 </div>
+                {!fsState.roots.some((r) => r.kind === 'usb') && (
+                  <p className="text-[11px] text-amber-300/90 px-1">
+                    💡 ¿No aparece tu disco USB? En la app de la tablet tocá el botón verde{' '}
+                    <strong>«🔌 Selector de Android (Disco USB Externo)»</strong> una sola vez para autorizarlo.
+                  </p>
+                )}
 
                 {/* Current path + Up / New Folder / Select Current */}
                 {fsState.current_path && (

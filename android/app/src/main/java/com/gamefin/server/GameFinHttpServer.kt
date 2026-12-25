@@ -3,6 +3,7 @@ package com.gamefin.server
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -450,6 +451,7 @@ class GameFinHttpServer(
                 post("/api/fs/mkdir") {
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     val (code, payload) = StorageHelper.mkdirJson(
+                        appContext,
                         body.optString("parent_path", ""),
                         body.optString("name", "")
                     )
@@ -472,16 +474,33 @@ class GameFinHttpServer(
                         call.respondJson(JSONObject().put("error", "Los campos 'name' y 'path' son obligatorios."), HttpStatusCode.BadRequest)
                         return@post
                     }
-                    val dir = File(libPath)
-                    if (!dir.exists() || !dir.isDirectory) {
-                        call.respondJson(
-                            JSONObject().put("error", "La carpeta no existe o no es accesible: ${dir.absolutePath}"),
-                            HttpStatusCode.BadRequest
-                        )
-                        return@post
+
+                    val normalizedPath: String
+                    if (StorageHelper.isContentUri(libPath)) {
+                        val safInfo = StorageHelper.getSafInfo(appContext, libPath)
+                        if (safInfo == null || !safInfo.isDir) {
+                            call.respondJson(
+                                JSONObject().put("error", "La carpeta USB SAF no es accesible o perdió permiso."),
+                                HttpStatusCode.BadRequest
+                            )
+                            return@post
+                        }
+                        normalizedPath = safInfo.uri
+                    } else {
+                        val dir = File(libPath)
+                        if (!dir.exists() || !dir.isDirectory) {
+                            call.respondJson(
+                                JSONObject().put("error", "La carpeta no existe o no es accesible: ${dir.absolutePath}"),
+                                HttpStatusCode.BadRequest
+                            )
+                            return@post
+                        }
+                        normalizedPath = dir.absolutePath
+                        StorageHelper.saveCustomRoot(appContext, normalizedPath)
                     }
+
                     try {
-                        val id = db.insertLibrary(name, dir.absolutePath, kind, platformHint)
+                        val id = db.insertLibrary(name, normalizedPath, kind, platformHint)
                         val scanResult = LibraryScanner.scanLibrary(db, id)
                         val library = db.getLibrary(id)
                         call.respondJson(
@@ -588,6 +607,15 @@ class GameFinHttpServer(
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     val game = db.getGameRow(id)
                     val path = game?.optString("local_cover_path", "") ?: ""
+                    if (StorageHelper.isContentUri(path)) {
+                        val bytes = appContext.contentResolver.openInputStream(Uri.parse(path))?.use { it.readBytes() }
+                        if (bytes == null) {
+                            call.respondJson(JSONObject().put("error", "Carátula no encontrada."), HttpStatusCode.NotFound)
+                        } else {
+                            call.respondBytes(bytes, ContentType.Image.JPEG)
+                        }
+                        return@get
+                    }
                     val file = if (path.isNotEmpty()) File(path) else null
                     if (file == null || !file.exists()) {
                         call.respondJson(JSONObject().put("error", "Carátula no encontrada."), HttpStatusCode.NotFound)
@@ -661,11 +689,31 @@ class GameFinHttpServer(
                     })
                 }
 
-                // Downloads (HTTP Range via PartialContent + streaming ZIP for folders)
+                // Downloads (HTTP Range via PartialContent + streaming ZIP for folders + SAF USB support)
                 get("/api/files/{fileId}/download") {
                     val fileId = call.parameters["fileId"]?.toLongOrNull() ?: 0L
                     val row = db.getGameFile(fileId)
-                    val file = row?.let { File(it.getString("abs_path")) }
+                    val absPath = row?.optString("abs_path", "") ?: ""
+                    if (StorageHelper.isContentUri(absPath)) {
+                        val fileName = row?.optString("file_name", "archivo.bin") ?: "archivo.bin"
+                        val size = row?.optLong("size_bytes", 0L) ?: 0L
+                        val ins = appContext.contentResolver.openInputStream(Uri.parse(absPath))
+                        if (ins == null) {
+                            call.respondJson(JSONObject().put("error", "Archivo USB SAF no disponible."), HttpStatusCode.NotFound)
+                            return@get
+                        }
+                        call.response.header(
+                            HttpHeaders.ContentDisposition,
+                            ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, fileName).toString()
+                        )
+                        if (size > 0L) call.response.header(HttpHeaders.ContentLength, size.toString())
+                        call.respondOutputStream(ContentType.Application.OctetStream) {
+                            ins.use { it.copyTo(this, 64 * 1024) }
+                        }
+                        return@get
+                    }
+
+                    val file = if (absPath.isNotEmpty()) File(absPath) else null
                     if (file == null || !file.exists()) {
                         call.respondJson(JSONObject().put("error", "Archivo no encontrado en disco."), HttpStatusCode.NotFound)
                         return@get
@@ -680,8 +728,46 @@ class GameFinHttpServer(
                 get("/api/games/{id}/download") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     val game = db.getGameRow(id)
-                    val target = game?.let { File(it.getString("abs_path")) }
-                    if (target == null || !target.exists()) {
+                    val absPath = game?.optString("abs_path", "") ?: ""
+                    if (game != null && StorageHelper.isContentUri(absPath)) {
+                        val info = StorageHelper.getSafInfo(appContext, absPath)
+                        if (info == null) {
+                            call.respondJson(JSONObject().put("error", "Archivo o carpeta USB SAF no disponible."), HttpStatusCode.NotFound)
+                            return@get
+                        }
+                        if (!info.isDir) {
+                            val ins = appContext.contentResolver.openInputStream(Uri.parse(absPath))
+                            if (ins == null) {
+                                call.respondJson(JSONObject().put("error", "No se pudo abrir archivo en USB SAF."), HttpStatusCode.NotFound)
+                                return@get
+                            }
+                            call.response.header(
+                                HttpHeaders.ContentDisposition,
+                                ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, info.name).toString()
+                            )
+                            if (info.size > 0L) call.response.header(HttpHeaders.ContentLength, info.size.toString())
+                            call.respondOutputStream(ContentType.Application.OctetStream) {
+                                ins.use { it.copyTo(this, 64 * 1024) }
+                            }
+                        } else {
+                            val safeName = sanitizeFileName(game.optString("title", "game")) + ".zip"
+                            call.response.header(
+                                HttpHeaders.ContentDisposition,
+                                ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, safeName).toString()
+                            )
+                            call.respondOutputStream(ContentType.Application.Zip) {
+                                ZipOutputStream(this).use { zos ->
+                                    zos.setLevel(0)
+                                    val rootPrefix = sanitizeFileName(game.optString("title", "game"))
+                                    StorageHelper.addSafDirToZip(appContext, zos, absPath, rootPrefix)
+                                }
+                            }
+                        }
+                        return@get
+                    }
+
+                    val target = if (absPath.isNotEmpty()) File(absPath) else null
+                    if (game == null || target == null || !target.exists()) {
                         call.respondJson(JSONObject().put("error", "Archivo o carpeta del juego no encontrado."), HttpStatusCode.NotFound)
                         return@get
                     }
@@ -904,41 +990,79 @@ class GameFinHttpServer(
                         return@post
                     }
                     val absPath = game.optString("abs_path", "")
-                    val target = File(absPath)
-                    if (game.optString("game_type") == "external" || absPath.isBlank() || !target.exists()) {
+                    if (game.optString("game_type") == "external" || absPath.isBlank()) {
                         call.respondJson(
                             JSONObject().put("error", "Este juego no tiene archivos en el disco del servidor."),
                             HttpStatusCode.BadRequest
                         )
                         return@post
                     }
-                    fun shaFile(f: File): String {
+                    fun shaStream(ins: java.io.InputStream): String {
                         val md = MessageDigest.getInstance("SHA-256")
                         val buf = ByteArray(64 * 1024)
-                        FileInputStream(f).use { fis ->
+                        ins.use { s ->
                             var len: Int
-                            while (fis.read(buf).also { len = it } > 0) md.update(buf, 0, len)
+                            while (s.read(buf).also { len = it } > 0) md.update(buf, 0, len)
                         }
                         return md.digest().joinToString("") { "%02x".format(it) }
                     }
-                    val computed = if (target.isFile) {
-                        shaFile(target)
-                    } else {
-                        val files = mutableListOf<File>()
-                        fun walk(d: File) {
-                            d.listFiles()?.forEach { c ->
-                                if (c.name.startsWith(".")) return@forEach
-                                if (c.isDirectory) walk(c) else if (c.isFile) files.add(c)
+                    val computed: String
+                    if (StorageHelper.isContentUri(absPath)) {
+                        val info = StorageHelper.getSafInfo(appContext, absPath)
+                        if (info == null) {
+                            call.respondJson(JSONObject().put("error", "El archivo en el disco USB SAF no está disponible."), HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        computed = if (!info.isDir) {
+                            val ins = appContext.contentResolver.openInputStream(Uri.parse(absPath))
+                                ?: throw IllegalStateException("No se pudo leer el archivo USB SAF")
+                            shaStream(ins)
+                        } else {
+                            val entries = mutableListOf<Pair<String, String>>()
+                            fun walkSaf(dirUri: String, prefix: String) {
+                                StorageHelper.listSafChildren(appContext, dirUri).forEach { c ->
+                                    if (c.name.startsWith(".")) return@forEach
+                                    val rel = if (prefix.isEmpty()) c.name else "$prefix/${c.name}"
+                                    if (c.isDir) walkSaf(c.uri, rel) else entries.add(rel to c.uri)
+                                }
                             }
+                            walkSaf(absPath, "")
+                            entries.sortBy { it.first }
+                            val master = MessageDigest.getInstance("SHA-256")
+                            for ((rel, u) in entries) {
+                                val ins = appContext.contentResolver.openInputStream(Uri.parse(u)) ?: continue
+                                master.update("$rel:${shaStream(ins)}\n".toByteArray())
+                            }
+                            master.digest().joinToString("") { "%02x".format(it) }
                         }
-                        walk(target)
-                        files.sortBy { it.absolutePath }
-                        val master = MessageDigest.getInstance("SHA-256")
-                        for (f in files) {
-                            val rel = f.relativeTo(target).path.replace("\\", "/")
-                            master.update("$rel:${shaFile(f)}\n".toByteArray())
+                    } else {
+                        val target = File(absPath)
+                        if (!target.exists()) {
+                            call.respondJson(
+                                JSONObject().put("error", "Este juego no tiene archivos en el disco del servidor."),
+                                HttpStatusCode.BadRequest
+                            )
+                            return@post
                         }
-                        master.digest().joinToString("") { "%02x".format(it) }
+                        computed = if (target.isFile) {
+                            shaStream(FileInputStream(target))
+                        } else {
+                            val files = mutableListOf<File>()
+                            fun walk(d: File) {
+                                d.listFiles()?.forEach { c ->
+                                    if (c.name.startsWith(".")) return@forEach
+                                    if (c.isDirectory) walk(c) else if (c.isFile) files.add(c)
+                                }
+                            }
+                            walk(target)
+                            files.sortBy { it.absolutePath }
+                            val master = MessageDigest.getInstance("SHA-256")
+                            for (f in files) {
+                                val rel = f.relativeTo(target).path.replace("\\", "/")
+                                master.update("$rel:${shaStream(FileInputStream(f))}\n".toByteArray())
+                            }
+                            master.digest().joinToString("") { "%02x".format(it) }
+                        }
                     }
                     val expected = game.optString("sha256", "").trim()
                     if (expected.isEmpty()) {
