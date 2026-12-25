@@ -185,13 +185,13 @@ export default function SettingsModal({ onClose, onSaved }) {
                 />
               </div>
 
-              <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <label className="text-xs font-semibold text-white">
-                    Steam Web API Key (para descargar carátulas HD oficiales de Steam)
+                  <label className="text-xs font-semibold text-emerald-300">
+                    SteamGridDB API Key (carátulas HD 600×900 y fondos Hero para PC, Switch, PS, Retro)
                   </label>
                   <a
-                    href="https://steamcommunity.com/dev/apikey"
+                    href="https://www.steamgriddb.com/profile/preferences/api"
                     target="_blank"
                     rel="noreferrer"
                     className="text-[11px] text-jf-cyan hover:underline inline-flex items-center gap-1"
@@ -201,12 +201,12 @@ export default function SettingsModal({ onClose, onSaved }) {
                 </div>
                 <input
                   type="password"
-                  value={steamKey}
-                  onChange={(e) => setSteamKey(e.target.value)}
+                  value={steamGridKey}
+                  onChange={(e) => setSteamGridKey(e.target.value)}
                   placeholder={
-                    settings?.has_steam_key
-                      ? '•••••••••••• (Steam Key guardada, escribí para reemplazar)'
-                      : 'Pegá tu Steam Web API Key aquí'
+                    settings?.has_steamgriddb_key
+                      ? '•••••••••••• (SteamGridDB Key guardada, escribí para reemplazar)'
+                      : 'Pegá tu SteamGridDB API Key aquí'
                   }
                   className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
                 />
@@ -214,30 +214,13 @@ export default function SettingsModal({ onClose, onSaved }) {
                   type="button"
                   onClick={handleAutoCovers}
                   disabled={autoCovering}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-medium text-jf-cyan transition disabled:opacity-50"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-medium text-emerald-300 transition disabled:opacity-50"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   {autoCovering
-                    ? 'Buscando carátulas (SteamGridDB / Steam)...'
-                    : 'Descargar carátulas (SteamGridDB / Steam) para juegos sin portada'}
+                    ? 'Buscando carátulas en SteamGridDB...'
+                    : 'Descargar carátulas (solo juegos sin portada — no pisa las ya guardadas)'}
                 </button>
-              </div>
-
-              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
-                <label className="block text-xs font-semibold text-emerald-300">
-                  SteamGridDB API Key (recomendado — carátulas HD 600×900 y fondos para PC, Switch, PS, Retro)
-                </label>
-                <input
-                  type="password"
-                  value={steamGridKey}
-                  onChange={(e) => setSteamGridKey(e.target.value)}
-                  placeholder={
-                    settings?.has_steamgriddb_key
-                      ? '•••••••••••• (SteamGridDB Key guardada, escribí para reemplazar)'
-                      : 'Pegá tu clave de steamgriddb.com/profile/preferences/api'
-                  }
-                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
-                />
               </div>
 
               <div>

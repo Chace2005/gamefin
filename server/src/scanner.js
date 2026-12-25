@@ -127,7 +127,9 @@ export function scanLibrary(libraryId) {
   `);
   const updateGame = db.prepare(`
     UPDATE games
-    SET size_bytes = ?, game_type = ?, local_cover_path = ?, is_missing = 0, updated_at = datetime('now')
+    SET size_bytes = ?, game_type = ?,
+        local_cover_path = CASE WHEN local_cover_path IS NULL OR local_cover_path = '' THEN ? ELSE local_cover_path END,
+        is_missing = 0, updated_at = datetime('now')
     WHERE id = ?
   `);
   const deleteGameFiles = db.prepare('DELETE FROM game_files WHERE game_id = ?');

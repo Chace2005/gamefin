@@ -47,7 +47,7 @@ function extractSteamAppId(input) {
 
 export default function AddExternalGameModal({ onClose, onCreated }) {
   const [searchQ, setSearchQ] = useState('');
-  const [searchSource, setSearchSource] = useState('steam');
+  const [searchSource, setSearchSource] = useState('steamgriddb');
   const [results, setResults] = useState([]);
   const [searching, setSearching] = useState(false);
 

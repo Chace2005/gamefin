@@ -280,15 +280,21 @@ object LibraryScanner {
                 val (gameType, platform) = inferTypeAndPlatform(files, kind, platformHint)
 
                 var existingId: Long? = null
-                wdb.rawQuery("SELECT id FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
-                    if (c.moveToFirst()) existingId = c.getLong(0)
+                var existingLocalCover = ""
+                wdb.rawQuery("SELECT id, local_cover_path FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
+                    if (c.moveToFirst()) {
+                        existingId = c.getLong(0)
+                        existingLocalCover = c.getString(1) ?: ""
+                    }
                 }
 
                 val gameId: Long = if (existingId != null) {
                     val cv = ContentValues().apply {
                         put("size_bytes", totalSize)
                         put("game_type", gameType)
-                        put("local_cover_path", localCoverPath)
+                        if (existingLocalCover.isBlank() && localCoverPath.isNotBlank()) {
+                            put("local_cover_path", localCoverPath)
+                        }
                         put("is_missing", 0)
                     }
                     wdb.update("games", cv, "id = ?", arrayOf(existingId.toString()))

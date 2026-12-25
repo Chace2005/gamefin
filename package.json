@@ -1,6 +1,6 @@
 {
   "name": "gamefin",
-  "version": "0.8.4",
+  "version": "0.8.5",
   "private": true,
   "description": "Servidor local de copias de seguridad, instalación de juegos y partidas guardadas estilo Jellyfin",
   "scripts": {

@@ -107,6 +107,34 @@ app.put('/api/settings', async (req) => {
   return serializeSettings();
 });
 
+app.get('/api/devices/installs', async () => {
+  try {
+    const raw = getSetting('device_installs_json', '{}');
+    return { devices: JSON.parse(raw || '{}') };
+  } catch {
+    return { devices: {} };
+  }
+});
+
+app.post('/api/devices/installs', async (req, reply) => {
+  const body = req.body || {};
+  const device = String(body.device || '').trim();
+  if (!device) return reply.code(400).send({ error: 'Falta el nombre del dispositivo.' });
+  let map = {};
+  try {
+    map = JSON.parse(getSetting('device_installs_json', '{}') || '{}');
+  } catch {
+    map = {};
+  }
+  map[device] = {
+    platform: String(body.platform || ''),
+    games: Array.isArray(body.games) ? body.games.map(String) : [],
+    updatedAt: new Date().toISOString(),
+  };
+  setSetting('device_installs_json', JSON.stringify(map));
+  return { ok: true, devices: map };
+});
+
 app.get('/api/update/check', async (_req, reply) => {
   try {
     return await checkGithubUpdate();

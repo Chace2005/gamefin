@@ -338,7 +338,7 @@ export default async function gamesRoutes(app) {
     const db = getDb();
     const games = db
       .prepare(
-        "SELECT id, title FROM games WHERE is_missing = 0 AND (cover_url = '' OR cover_url IS NULL)"
+        "SELECT id, title FROM games WHERE is_missing = 0 AND (cover_url = '' OR cover_url IS NULL) AND (local_cover_path = '' OR local_cover_path IS NULL)"
       )
       .all();
 

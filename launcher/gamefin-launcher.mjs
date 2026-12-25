@@ -80,21 +80,56 @@ function discoverLanServers(timeoutMs = 1200) {
 
 // Active background tasks (install / play)
 const tasks = new Map();
+const taskProcs = new Map();
+
+function findActiveInstallTask(gameId) {
+  for (const t of tasks.values()) {
+    if (
+      t.type === 'install' &&
+      String(t.gameId) === String(gameId) &&
+      (t.status === 'running' || t.status === 'paused')
+    ) {
+      return t;
+    }
+  }
+  return null;
+}
 
 function runClientTask(type, gameId, argsList) {
+  if (type === 'install') {
+    const existing = findActiveInstallTask(gameId);
+    if (existing) return existing;
+  }
   const taskId = `${type}_${gameId}_${Date.now()}`;
-  const task = { id: taskId, type, gameId, status: 'running', logs: [], exitCode: null, percent: 0 };
+  const task = {
+    id: taskId,
+    type,
+    gameId: String(gameId),
+    argsList: [...argsList],
+    status: 'running',
+    logs: [],
+    exitCode: null,
+    percent: 0,
+    downloadedText: '',
+    totalText: '',
+  };
   tasks.set(taskId, task);
 
   const child = spawn(process.execPath, [CLIENT_SCRIPT, ...argsList], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+  taskProcs.set(taskId, child);
 
   const pushChunk = (buf) => {
     const lines = buf.toString('utf8').replace(/\r/g, '\n').split('\n').filter(Boolean);
     for (const line of lines) {
       const pctMatch = line.match(/\((\d+(?:\.\d+)?)%\)/);
       if (pctMatch) task.percent = Math.min(100, Math.round(Number(pctMatch[1])));
+      const sizeMatch = line.match(/Descargando:\s*([0-9.]+\s*[KMGT]?B)(?:\s*\/\s*([0-9.]+\s*[KMGT]?B))?/i);
+      if (sizeMatch) {
+        task.downloadedText = sizeMatch[1].trim();
+        if (sizeMatch[2]) task.totalText = sizeMatch[2].trim();
+      }
       task.logs.push(line);
       if (task.logs.length > 200) task.logs.shift();
     }
@@ -103,7 +138,9 @@ function runClientTask(type, gameId, argsList) {
   child.stdout.on('data', pushChunk);
   child.stderr.on('data', pushChunk);
   child.on('close', (code) => {
+    taskProcs.delete(taskId);
     task.exitCode = code;
+    if (task.status === 'cancelled' || task.status === 'paused') return;
     if (code === 0) task.percent = 100;
     task.status = code === 0 ? 'done' : 'error';
   });
@@ -395,20 +432,113 @@ const HTML_UI = `<!doctype html>
       width: max-content;
     }
 
-    /* Switch 2 Game Tile + Iridescent Rotating Focus Ring */
+    /* Toolbar: Filters, Sort, Aspect Ratio, Manual Reorder */
+    .duo-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 0 14px 6px;
+    }
+    .duo-toolbar-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .tb-pill, .tb-select {
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid var(--hyb-separator);
+      background: rgba(15, 23, 42, 0.55);
+      color: var(--hyb-fg);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      backdrop-filter: blur(8px);
+      transition: all 140ms ease;
+    }
+    .tb-pill:hover, .tb-select:hover { border-color: var(--hyb-cyan); }
+    .tb-pill.active {
+      background: rgba(50, 172, 179, 0.25);
+      border-color: var(--hyb-cyan);
+      color: var(--hyb-cyan);
+    }
+    .tb-select option { background: #14171f; color: #fff; }
+
+    /* Game Tile — Default 2:3 vertical poster (SteamGridDB 600x900) */
     .tile {
       position: relative;
-      width: clamp(185px, 24vh, 265px);
-      height: clamp(185px, 24vh, 265px);
-      border-radius: 20px;
+      width: clamp(152px, 20.5vh, 220px);
+      height: clamp(228px, 30.75vh, 330px);
+      border-radius: 18px;
       cursor: pointer;
       flex-shrink: 0;
-      transition: transform 200ms cubic-bezier(.2,.8,.2,1);
+      transition: transform 200ms cubic-bezier(.2,.8,.2,1), width 180ms ease, height 180ms ease;
+    }
+    .carousel.ratio-square .tile {
+      width: clamp(185px, 24vh, 255px);
+      height: clamp(185px, 24vh, 255px);
+    }
+    .carousel.ratio-wide .tile {
+      width: clamp(245px, 34vh, 340px);
+      height: clamp(140px, 19vh, 192px);
     }
     .tile.active {
       transform: translateY(-6px) scale(1.045);
       z-index: 4;
     }
+    .tile-pill.other-pc {
+      background: rgba(99, 102, 241, 0.92);
+      border-color: rgba(199, 210, 254, 0.85);
+    }
+    .tile-pill.downloading {
+      background: rgba(14, 165, 233, 0.95);
+      border-color: rgba(186, 230, 253, 0.9);
+    }
+    .dl-banner {
+      margin: 4px 14px 0;
+      padding: 10px 14px;
+      border-radius: 14px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      backdrop-filter: blur(12px);
+      display: none;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .dl-banner.visible { display: flex; }
+    .dl-banner-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .dl-progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+    .dl-progress-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: linear-gradient(90deg, #06b6d4, #3b82f6, #a855f7);
+      transition: width 250ms ease;
+    }
+    .dl-banner-details {
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding-top: 6px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+      font-size: 12px;
+      color: var(--hyb-muted);
+    }
+    .dl-banner.expanded .dl-banner-details { display: flex; }
 
     /* Iridescent Duo/Switch 2 Conic Ring */
     .tile.active::before {
@@ -760,6 +890,31 @@ const HTML_UI = `<!doctype html>
 
     <!-- Center Stage -->
     <div class="stage">
+      <div class="duo-toolbar">
+        <div class="duo-toolbar-group" id="filterPills">
+          <button class="tb-pill active" data-filter="all" onclick="setHomeFilter('all')">Todos</button>
+          <button class="tb-pill" data-filter="installed" onclick="setHomeFilter('installed')">💻 Acá</button>
+          <button class="tb-pill" data-filter="otherpc" onclick="setHomeFilter('otherpc')">🖥️ Otra PC</button>
+          <button class="tb-pill" data-filter="cloud" onclick="setHomeFilter('cloud')">☁ Nube</button>
+          <button class="tb-pill" data-filter="playing" onclick="setHomeFilter('playing')">🎮 Jugando</button>
+        </div>
+        <div class="duo-toolbar-group">
+          <select id="sortSelect" class="tb-select" onchange="setHomeSort(this.value)" title="Ordenar biblioteca">
+            <option value="manual">Orden: Manual</option>
+            <option value="title">Orden: A-Z</option>
+            <option value="installed">Orden: Instalados primero</option>
+            <option value="recent">Orden: Recientes</option>
+            <option value="playtime">Orden: Más jugados</option>
+            <option value="platform">Orden: Plataforma</option>
+          </select>
+          <button id="btnMoveLeft" class="tb-pill" onclick="moveFocusedGame(-1)" title="Mover juego a la izquierda">◀</button>
+          <button id="btnMoveRight" class="tb-pill" onclick="moveFocusedGame(1)" title="Mover juego a la derecha">▶</button>
+          <button class="tb-pill" id="ratioPoster" onclick="setTileRatio('poster')" title="Carátula rectangular 2:3">▯ 2:3</button>
+          <button class="tb-pill" id="ratioSquare" onclick="setTileRatio('square')" title="Carátula cuadrada 1:1">□ 1:1</button>
+          <button class="tb-pill" id="ratioWide" onclick="setTileRatio('wide')" title="Carátula panorámica 16:9">▭ 16:9</button>
+        </div>
+      </div>
+
       <div class="focused-meta">
         <span id="focusedIcon" class="cartridge-icon"></span>
         <span id="focusedTitle" class="focused-title">Cargando biblioteca...</span>
@@ -768,6 +923,31 @@ const HTML_UI = `<!doctype html>
 
       <div id="carouselWrap" class="carousel-wrap">
         <div id="carousel" class="carousel"></div>
+      </div>
+
+      <!-- Expandable live download progress bar (% + optional size & pause/cancel) -->
+      <div id="dlBanner" class="dl-banner">
+        <div class="dl-banner-top">
+          <div style="display:flex;align-items:center;gap:10px;min-width:0">
+            <strong id="dlBannerTitle" style="font-size:13px;color:var(--hyb-cyan)">⬇ Descargando...</strong>
+            <span id="dlBannerPct" style="font-size:13px;font-weight:700;color:#fff">0%</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <button id="dlExpandBtn" class="tb-pill" onclick="toggleDlBannerExpand()">▼ Ver tamaño</button>
+            <button id="dlPauseBtn" class="tb-pill" onclick="togglePauseDownload()">⏸ Pausar</button>
+            <button class="tb-pill" style="border-color:rgba(239,68,68,.5);color:#fca5a5" onclick="cancelActiveDownload()">✖ Cancelar</button>
+          </div>
+        </div>
+        <div class="dl-progress-track">
+          <div id="dlBannerFill" class="dl-progress-fill" style="width:0%"></div>
+        </div>
+        <div class="dl-banner-details">
+          <div style="display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap">
+            <span id="dlBannerSize">Tamaño: calculando...</span>
+            <button class="tb-pill" onclick="openModal('taskModal')">Ver consola completa</button>
+          </div>
+          <div id="dlBannerLastLog" style="font-family:monospace;font-size:11px;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis"></div>
+        </div>
       </div>
     </div>
 
@@ -813,9 +993,13 @@ const HTML_UI = `<!doctype html>
           <span class="btn-glyph">A</span>
           <span id="primaryActionText">Iniciar</span>
         </span>
+        <span class="hint" onclick="openGameOptions(state.selectedIndex)" title="Clic derecho en cualquier juego o tecla O">
+          <span class="btn-glyph">⋮</span>
+          <span>Opciones / SteamGrid</span>
+        </span>
         <span id="streamHint" class="hint" style="display:none" onclick="streamFocusedGame()">
           <span class="btn-glyph" style="background:#32acb3;color:#042f2e">L</span>
-          <span>Stream PC (Moonlight)</span>
+          <span id="streamHintLabel">Stream PC (Moonlight)</span>
         </span>
         <span id="depsHint" class="hint" style="display:none" onclick="openDepsModal()">
           <span class="btn-glyph">R</span>
@@ -828,10 +1012,6 @@ const HTML_UI = `<!doctype html>
         <span class="hint" onclick="openModal('libraryModal')">
           <span class="btn-glyph">Y</span>
           <span>Buscar</span>
-        </span>
-        <span class="hint" onclick="openModal('emuModal')">
-          <span class="btn-glyph">+</span>
-          <span>Emuladores</span>
         </span>
       </div>
     </div>
@@ -1069,11 +1249,101 @@ const HTML_UI = `<!doctype html>
     <div class="modal">
       <div class="modal-header">
         <h2 id="taskTitle">Actividad reciente</h2>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button id="taskPauseBtn" class="action-btn sec" style="display:none" onclick="togglePauseDownload()">⏸ Pausar</button>
+          <button id="taskCancelBtn" class="action-btn sec" style="display:none;color:#fca5a5" onclick="cancelActiveDownload()">✖ Cancelar</button>
+          <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+          <div id="taskStatus" style="font-size:13px;color:var(--hyb-cyan);font-weight:600">Sin tareas activas</div>
+          <div id="taskSizeInfo" style="font-size:12px;color:var(--hyb-muted)"></div>
+        </div>
+        <div class="dl-progress-track">
+          <div id="taskProgressFill" class="dl-progress-fill" style="width:0%"></div>
+        </div>
+        <pre id="taskLog" class="console">Esperando acciones...</pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- First-Click Install Confirmation Modal (prevents accidental downloads + offers Moonlight Stream if on another PC) -->
+  <div id="installConfirmModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal" style="width:min(540px,94vw)">
+      <div class="modal-header">
+        <h2 id="confirmInstallTitle">Juego no instalado en este equipo</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
-        <div id="taskStatus" style="font-size:13px;color:var(--hyb-cyan);font-weight:600">Sin tareas activas</div>
-        <pre id="taskLog" class="console">Esperando acciones...</pre>
+        <div style="display:flex;gap:14px;align-items:center">
+          <img id="confirmInstallCover" src="" alt="" style="width:82px;height:122px;object-fit:cover;border-radius:12px;background:var(--hyb-bg);display:none" />
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+            <strong id="confirmInstallName" style="font-size:18px;color:var(--hyb-fg)"></strong>
+            <div id="confirmInstallMeta" style="font-size:13px;color:var(--hyb-muted)"></div>
+            <div id="confirmInstallOtherPc" style="display:none;font-size:12px;color:#a5b4fc;padding:6px 10px;border-radius:8px;background:rgba(99,102,241,0.16);border:1px solid rgba(99,102,241,0.35)"></div>
+            <p style="font-size:13px;color:var(--hyb-muted);margin:4px 0 0">
+              Este juego no está instalado localmente acá. ¿Qué querés hacer?
+            </p>
+          </div>
+        </div>
+        <div class="field-row" style="margin-top:6px;flex-wrap:wrap">
+          <button id="confirmInstallBtn" class="action-btn" onclick="confirmStartInstall()">⬇ Descargar e instalar acá</button>
+          <button id="confirmStreamBtn" class="action-btn" style="display:none;background:linear-gradient(135deg,#6366f1,#06b6d4)" onclick="confirmStreamInstead()">🌙 Jugar por Stream (Moonlight)</button>
+          <button class="action-btn sec" onclick="closeModals()">Cancelar</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right-Click / Second-Click Game Options & SteamGridDB Cover Modal -->
+  <div id="gameOptionsModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal" style="width:min(760px,95vw)">
+      <div class="modal-header">
+        <h2 id="optGameHeader">Opciones del juego</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+      </div>
+      <div class="modal-body" style="gap:14px">
+        <div class="field-row" style="flex-wrap:wrap">
+          <button class="action-btn sec" onclick="moveOptionGame(-1)">◀ Mover izquierda</button>
+          <button class="action-btn sec" onclick="moveOptionGame(1)">Mover derecha ▶</button>
+          <button id="optStreamBtn" class="action-btn sec" onclick="closeModals();streamFocusedGame()">🌙 Stream (Moonlight)</button>
+          <button id="optUninstallBtn" class="action-btn sec" style="color:#fca5a5" onclick="closeModals();uninstallFocused()">🗑 Desinstalar local</button>
+        </div>
+
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:#34d399">🎨 Cambiar carátula con SteamGridDB (600×900 HD)</strong>
+          <div class="field-row">
+            <input id="optSgdbQuery" type="text" placeholder="Nombre del juego en SteamGridDB..." onkeydown="if(event.key==='Enter'){event.preventDefault();searchLauncherSgdb();}" />
+            <select id="optMetaProvider" class="tb-select" style="border-radius:10px;padding:8px 10px">
+              <option value="steamgriddb">SteamGridDB</option>
+              <option value="steam">Steam</option>
+            </select>
+            <button class="action-btn" onclick="searchLauncherSgdb()">🔍 Buscar</button>
+          </div>
+          <div id="optSgdbMsg" style="font-size:12px;color:var(--hyb-muted)"></div>
+          <div id="optSgdbResults" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(118px,1fr));gap:10px;max-height:240px;overflow:auto"></div>
+        </div>
+
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">✏️ Modificar datos del juego</strong>
+          <div class="field-row">
+            <input id="optTitleInput" type="text" placeholder="Título" />
+            <input id="optPlatformInput" type="text" placeholder="Plataforma (PC, Switch...)" style="max-width:170px" />
+            <select id="optCollectionInput" class="tb-select" style="border-radius:10px;padding:8px 10px">
+              <option value="">Sin colección</option>
+              <option value="playing">🎮 Jugando</option>
+              <option value="completed">✅ Terminado</option>
+              <option value="backlog">📌 Pendiente</option>
+              <option value="retro">👾 Retro</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <input id="optCoverUrlInput" type="url" placeholder="URL de carátula personalizada (opcional)" />
+            <button class="action-btn" onclick="saveLauncherGameMeta()">💾 Guardar cambios</button>
+          </div>
+          <div id="optSaveMsg" style="font-size:12px;color:#34d399"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -1082,11 +1352,18 @@ const HTML_UI = `<!doctype html>
     let state = {
       server: '',
       games: [],
+      allGames: [],
       installed: {},
+      otherDevices: {},
       emulators: {},
       selectedIndex: 0,
       activeTask: null,
       soundOn: true,
+      homeFilter: localStorage.getItem('gamefin_home_filter') || 'all',
+      homeSort: localStorage.getItem('gamefin_home_sort') || 'manual',
+      tileRatio: localStorage.getItem('gamefin_tile_ratio') || 'poster',
+      customOrder: JSON.parse(localStorage.getItem('gamefin_custom_order') || '[]'),
+      dlExpanded: false,
     };
 
     // Subtle Nintendo Switch 2 synthesized UI sounds via Web Audio API
@@ -1221,17 +1498,161 @@ const HTML_UI = `<!doctype html>
       closeModals();
     }
 
+    function syncToolbarUi() {
+      document.querySelectorAll('#filterPills .tb-pill').forEach((b) => {
+        b.classList.toggle('active', b.dataset.filter === state.homeFilter);
+      });
+      const sortEl = document.getElementById('sortSelect');
+      if (sortEl) sortEl.value = state.homeSort;
+      const isManual = state.homeSort === 'manual';
+      const ml = document.getElementById('btnMoveLeft');
+      const mr = document.getElementById('btnMoveRight');
+      if (ml) ml.style.display = isManual ? 'inline-flex' : 'none';
+      if (mr) mr.style.display = isManual ? 'inline-flex' : 'none';
+      ['poster', 'square', 'wide'].forEach((r) => {
+        const el = document.getElementById('ratio' + r.charAt(0).toUpperCase() + r.slice(1));
+        if (el) el.classList.toggle('active', state.tileRatio === r);
+      });
+      const car = document.getElementById('carousel');
+      if (car) {
+        car.classList.remove('ratio-poster', 'ratio-square', 'ratio-wide');
+        car.classList.add('ratio-' + (state.tileRatio || 'poster'));
+      }
+    }
+
+    function setTileRatio(r) {
+      state.tileRatio = r;
+      localStorage.setItem('gamefin_tile_ratio', r);
+      syncToolbarUi();
+    }
+
+    function setHomeFilter(f) {
+      state.homeFilter = f;
+      localStorage.setItem('gamefin_home_filter', f);
+      state.selectedIndex = 0;
+      applyFilterAndSort();
+      renderCarousel();
+    }
+
+    function setHomeSort(s) {
+      state.homeSort = s;
+      localStorage.setItem('gamefin_home_sort', s);
+      applyFilterAndSort();
+      renderCarousel();
+    }
+
+    function applyFilterAndSort() {
+      const prevId = state.games[state.selectedIndex]?.id;
+      let list = [...(state.allGames || [])];
+
+      if (state.homeFilter === 'installed') {
+        list = list.filter((g) => Boolean(state.installed[String(g.id)]));
+      } else if (state.homeFilter === 'otherpc') {
+        list = list.filter((g) => !state.installed[String(g.id)] && (state.otherDevices[String(g.id)] || []).length > 0);
+      } else if (state.homeFilter === 'cloud') {
+        list = list.filter((g) => !state.installed[String(g.id)]);
+      } else if (state.homeFilter === 'playing') {
+        list = list.filter((g) => (g.collection_tag || '').toLowerCase() === 'playing');
+      }
+
+      if (state.homeSort === 'manual') {
+        const orderMap = new Map((state.customOrder || []).map((id, i) => [String(id), i]));
+        list.sort((a, b) => {
+          const ia = orderMap.has(String(a.id)) ? orderMap.get(String(a.id)) : 999999;
+          const ib = orderMap.has(String(b.id)) ? orderMap.get(String(b.id)) : 999999;
+          if (ia !== ib) return ia - ib;
+          return String(a.title || '').localeCompare(String(b.title || ''));
+        });
+      } else if (state.homeSort === 'title') {
+        list.sort((a, b) => String(a.title || '').localeCompare(String(b.title || '')));
+      } else if (state.homeSort === 'installed') {
+        list.sort((a, b) => {
+          const ia = state.installed[String(a.id)] ? 0 : (state.otherDevices[String(a.id)]?.length ? 1 : 2);
+          const ib = state.installed[String(b.id)] ? 0 : (state.otherDevices[String(b.id)]?.length ? 1 : 2);
+          if (ia !== ib) return ia - ib;
+          return String(a.title || '').localeCompare(String(b.title || ''));
+        });
+      } else if (state.homeSort === 'recent') {
+        list.sort((a, b) => String(b.last_played_at || '').localeCompare(String(a.last_played_at || '')));
+      } else if (state.homeSort === 'playtime') {
+        list.sort((a, b) => (b.playtime_seconds || 0) - (a.playtime_seconds || 0));
+      } else if (state.homeSort === 'platform') {
+        list.sort((a, b) => String(a.platform || '').localeCompare(String(b.platform || '')) || String(a.title || '').localeCompare(String(b.title || '')));
+      }
+
+      state.games = list;
+      if (prevId != null) {
+        const newIdx = state.games.findIndex((g) => String(g.id) === String(prevId));
+        if (newIdx >= 0) state.selectedIndex = newIdx;
+      }
+      if (state.selectedIndex >= state.games.length) state.selectedIndex = Math.max(0, state.games.length - 1);
+      syncToolbarUi();
+    }
+
+    function moveFocusedGame(dir) {
+      if (!state.games.length) return;
+      if (state.homeSort !== 'manual') {
+        state.homeSort = 'manual';
+        localStorage.setItem('gamefin_home_sort', 'manual');
+      }
+      const order = state.games.map((g) => String(g.id));
+      const idx = state.selectedIndex;
+      const target = idx + dir;
+      if (target < 0 || target >= order.length) return;
+      const tmp = order[idx];
+      order[idx] = order[target];
+      order[target] = tmp;
+      // Preserve any hidden games at end
+      const inOrder = new Set(order);
+      for (const g of state.allGames || []) {
+        if (!inOrder.has(String(g.id))) order.push(String(g.id));
+      }
+      state.customOrder = order;
+      localStorage.setItem('gamefin_custom_order', JSON.stringify(order));
+      applyFilterAndSort();
+      state.selectedIndex = target;
+      renderCarousel();
+    }
+
+    let dragFromIdx = null;
+    function onTileDragStart(idx) { dragFromIdx = idx; }
+    function onTileDrop(targetIdx) {
+      if (dragFromIdx == null || dragFromIdx === targetIdx) return;
+      state.homeSort = 'manual';
+      localStorage.setItem('gamefin_home_sort', 'manual');
+      const order = state.games.map((g) => String(g.id));
+      const [moved] = order.splice(dragFromIdx, 1);
+      order.splice(targetIdx, 0, moved);
+      const inOrder = new Set(order);
+      for (const g of state.allGames || []) {
+        if (!inOrder.has(String(g.id))) order.push(String(g.id));
+      }
+      state.customOrder = order;
+      localStorage.setItem('gamefin_custom_order', JSON.stringify(order));
+      dragFromIdx = null;
+      applyFilterAndSort();
+      state.selectedIndex = targetIdx;
+      renderCarousel();
+    }
+
     async function loadGames() {
       try {
-        const [res, sys] = await Promise.all([
+        const [res, sys, tasksRes] = await Promise.all([
           api('/launcher/api/games'),
           api('/launcher/api/system-status').catch(() => null),
+          api('/launcher/api/tasks').catch(() => ({ tasks: [] })),
         ]);
         if (res.error) throw new Error(res.error);
-        state.games = res.games || [];
+        state.allGames = res.games || [];
         state.installed = res.installed || {};
+        state.otherDevices = res.otherDevices || {};
         if (res.activeServer) state.activeServer = res.activeServer;
         state.viaTailscale = Boolean(res.viaTailscale);
+        const runningInstall = (tasksRes.tasks || []).find((t) => t.type === 'install' && (t.status === 'running' || t.status === 'paused'));
+        if (runningInstall && (!state.activeTask || state.activeTask.id !== runningInstall.id)) {
+          state.activeTask = runningInstall;
+          pollTask();
+        }
         document.getElementById('onlineDot').classList.remove('offline');
         document.getElementById('serverName').textContent = sys?.hostname || 'GameFin';
         document.getElementById('serverUrlLabel').textContent =
@@ -1249,8 +1670,9 @@ const HTML_UI = `<!doctype html>
         document.getElementById('onlineDot').classList.add('offline');
         document.getElementById('serverUrlLabel').textContent = 'Sin conexión — tocá para configurar';
       }
-      if (state.selectedIndex >= state.games.length) state.selectedIndex = 0;
+      applyFilterAndSort();
       renderCarousel();
+      renderDownloadBanner();
     }
 
     function selectIndex(idx) {
@@ -1261,34 +1683,57 @@ const HTML_UI = `<!doctype html>
       renderCarousel();
     }
 
+    function isGameDownloading(gameId) {
+      return state.activeTask &&
+        state.activeTask.type === 'install' &&
+        (state.activeTask.status === 'running' || state.activeTask.status === 'paused') &&
+        String(state.activeTask.gameId) === String(gameId);
+    }
+
     function renderCarousel() {
       const row = document.getElementById('carousel');
+      syncToolbarUi();
       if (!state.games.length) {
-        document.getElementById('focusedTitle').textContent = 'Conectá tu servidor GameFin';
-        document.getElementById('focusedSub').textContent = 'Tocá el ícono rojo de red o el avatar arriba a la izquierda';
+        document.getElementById('focusedTitle').textContent = (state.allGames || []).length ? 'Sin juegos en este filtro' : 'Conectá tu servidor GameFin';
+        document.getElementById('focusedSub').textContent = (state.allGames || []).length ? 'Probá cambiar el filtro arriba (Todos)' : 'Tocá el ícono rojo de red o el avatar arriba a la izquierda';
         row.innerHTML = Array.from({ length: 5 }).map(() => '<div class="tile-blank"></div>').join('');
         return;
       }
 
       const active = state.games[state.selectedIndex];
       const activeInstalled = Boolean(state.installed[String(active.id)]);
+      const activeOtherPcs = state.otherDevices[String(active.id)] || [];
+      const activeDownloading = isGameDownloading(active.id);
       const playtimeHrs = active.playtime_seconds ? (active.playtime_seconds / 3600).toFixed(1) + ' h' : '';
       const tagMap = { playing: '🎮 Jugando', completed: '✅ Terminado', backlog: '📌 Pendiente', retro: '👾 Retro' };
       const tagLabel = tagMap[active.collection_tag] || '';
+      const locLabel = activeInstalled
+        ? '💻 Instalado acá'
+        : activeOtherPcs.length
+        ? '🖥️ Instalado en ' + activeOtherPcs.join(', ')
+        : '☁ En el servidor';
       document.getElementById('focusedTitle').textContent = active.title;
       document.getElementById('focusedSub').textContent =
-        active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0) +
+        locLabel + ' • ' + active.platform + ' • ' + fmtBytes(active.size_bytes) + ' • Saves: ' + (active.save_count || 0) +
         (playtimeHrs ? ' • ⏱ ' + playtimeHrs : '') + (tagLabel ? ' • ' + tagLabel : '');
       document.getElementById('focusedIcon').className = 'cartridge-icon' + (activeInstalled ? '' : ' cloud');
-      document.getElementById('primaryActionText').textContent = activeInstalled
+      document.getElementById('primaryActionText').textContent = activeDownloading
+        ? 'Ver descarga (' + (state.activeTask.percent || 0) + '%)'
+        : activeInstalled
         ? 'Jugar (Cloud Sync)'
         : active.game_type === 'external'
         ? 'Vincular .exe local'
-        : 'Instalar por LAN';
+        : 'Instalar acá';
       document.getElementById('uninstallHint').style.display = activeInstalled ? 'inline-flex' : 'none';
       document.getElementById('depsHint').style.display = activeInstalled ? 'inline-flex' : 'none';
-      document.getElementById('streamHint').style.display =
-        (state.streaming?.config?.hostIp || state.streaming?.config?.tailscaleIp) ? 'inline-flex' : 'none';
+      const showStream = activeOtherPcs.length > 0 || Boolean(state.streaming?.config?.hostIp || state.streaming?.config?.tailscaleIp);
+      document.getElementById('streamHint').style.display = showStream ? 'inline-flex' : 'none';
+      const streamLbl = document.getElementById('streamHintLabel');
+      if (streamLbl) {
+        streamLbl.textContent = activeOtherPcs.length
+          ? 'Stream desde ' + activeOtherPcs[0] + ' (Moonlight)'
+          : 'Stream PC (Moonlight)';
+      }
 
       const bgCover = coverUrlOf(active);
       document.getElementById('ambientBg').style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
@@ -1296,20 +1741,31 @@ const HTML_UI = `<!doctype html>
       const tilesHtml = state.games.map((g, idx) => {
         const isSel = idx === state.selectedIndex;
         const isInst = Boolean(state.installed[String(g.id)]);
+        const otherPcs = state.otherDevices[String(g.id)] || [];
         const cover = coverUrlOf(g);
-        const isDownloading = state.activeTask && state.activeTask.status === 'running' &&
-          state.activeTask.type === 'install' && String(state.activeTask.gameId) === String(g.id);
+        const dl = isGameDownloading(g.id);
+        const pillClass = dl ? 'downloading' : isInst ? 'installed' : otherPcs.length ? 'other-pc' : '';
+        const pillText = dl
+          ? (state.activeTask.status === 'paused' ? '⏸ ' : '⬇ ') + (state.activeTask.percent || 0) + '%'
+          : isInst
+          ? '💻 ACÁ'
+          : otherPcs.length
+          ? '🖥️ ' + escHtml(otherPcs[0].slice(0, 12))
+          : '☁ ' + escHtml((g.game_type || 'PC').toUpperCase());
 
         return \`
-          <div class="tile \${isSel ? 'active' : ''}" data-idx="\${idx}"
-               onclick="onTileClick(\${idx})" onmouseenter="if(\${idx}!==state.selectedIndex)selectIndex(\${idx})">
+          <div class="tile \${isSel ? 'active' : ''}" data-idx="\${idx}" draggable="true"
+               ondragstart="onTileDragStart(\${idx})" ondragover="event.preventDefault()" ondrop="onTileDrop(\${idx})"
+               onclick="onTileClick(\${idx})"
+               oncontextmenu="event.preventDefault();openGameOptions(\${idx})"
+               onmouseenter="if(\${idx}!==state.selectedIndex)selectIndex(\${idx})">
             <div class="tile-inner">
-              \${cover ? \`<img src="\${cover}" loading="lazy" alt="" />\` : \`<div class="tile-fallback">\${g.title}</div>\`}
-              <span class="tile-pill \${isInst ? 'installed' : ''}">\${isInst ? 'LISTO' : g.game_type.toUpperCase()}</span>
-              \${isDownloading ? \`
+              \${cover ? \`<img src="\${cover}" loading="lazy" alt="" />\` : \`<div class="tile-fallback">\${escHtml(g.title)}</div>\`}
+              <span class="tile-pill \${pillClass}">\${pillText}</span>
+              \${dl ? \`
                 <div class="tile-download-bar">
                   <div class="tile-download-track">
-                    <div class="tile-download-fill" style="width:\${state.activeTask.percent || 15}%"></div>
+                    <div class="tile-download-fill" style="width:\${state.activeTask.percent || 5}%"></div>
                   </div>
                 </div>\` : ''}
             </div>
@@ -1338,15 +1794,29 @@ const HTML_UI = `<!doctype html>
     }
 
     let pendingConflictGameId = null;
+    let pendingInstallGame = null;
 
     async function activateFocused() {
       const g = state.games[state.selectedIndex];
       if (!g) return;
       playTone(760, 0.07, 0.06);
+
+      // NEVER restart a download if this game is already downloading or paused — show progress instead!
+      if (isGameDownloading(g.id)) {
+        state.dlExpanded = true;
+        renderDownloadBanner();
+        openModal('taskModal');
+        return;
+      }
+
       const isInst = Boolean(state.installed[String(g.id)]);
       if (!isInst && g.game_type === 'external') {
+        const otherPcs = state.otherDevices[String(g.id)] || [];
+        if (otherPcs.length > 0 && !confirm('"' + g.title + '" está instalado en ' + otherPcs.join(', ') + '. ¿Querés vincular un .exe local acá? (Cancelá para usar Stream Moonlight con tecla L)')) {
+          return;
+        }
         const exePath = prompt(
-          'Pegá la ruta del ejecutable local de "' + g.title + '" en esta PC/Bazzite (ej: C:\\\\Juegos\\\\Juego.exe):'
+          'Pegá la ruta del ejecutable local de "' + g.title + '" en esta PC/Bazzite (ej: /home/user/Games/.../juego.exe):'
         );
         if (!exePath || !exePath.trim()) return;
         await api('/launcher/api/link-local', {
@@ -1357,6 +1827,35 @@ const HTML_UI = `<!doctype html>
         await loadGames();
         return;
       }
+
+      // First-click confirmation before downloading a non-installed game
+      if (!isInst) {
+        pendingInstallGame = g;
+        const otherPcs = state.otherDevices[String(g.id)] || [];
+        const cover = coverUrlOf(g);
+        const covEl = document.getElementById('confirmInstallCover');
+        if (cover) { covEl.src = cover; covEl.style.display = 'block'; }
+        else { covEl.style.display = 'none'; }
+        document.getElementById('confirmInstallName').textContent = g.title;
+        document.getElementById('confirmInstallMeta').textContent =
+          (g.platform || 'PC') + ' • Tamaño: ' + fmtBytes(g.size_bytes) + ' • Saves en nube: ' + (g.save_count || 0);
+        const otherEl = document.getElementById('confirmInstallOtherPc');
+        const streamBtn = document.getElementById('confirmStreamBtn');
+        if (otherPcs.length > 0) {
+          otherEl.style.display = 'block';
+          otherEl.textContent = '🖥️ Ya está instalado en: ' + otherPcs.join(', ') + ' — podés jugarlo ya por Sunshine/Moonlight sin descargarlo.';
+          streamBtn.style.display = 'inline-flex';
+        } else if (state.streaming?.config?.hostIp || state.streaming?.config?.tailscaleIp) {
+          otherEl.style.display = 'none';
+          streamBtn.style.display = 'inline-flex';
+        } else {
+          otherEl.style.display = 'none';
+          streamBtn.style.display = 'none';
+        }
+        openModal('installConfirmModal');
+        return;
+      }
+
       if (isInst) {
         try {
           const chk = await api('/launcher/api/saves/check-conflict/' + g.id);
@@ -1376,7 +1875,20 @@ const HTML_UI = `<!doctype html>
           }
         } catch {}
       }
-      runAction(isInst ? 'play' : 'install', g.id);
+      runAction('play', g.id);
+    }
+
+    function confirmStartInstall() {
+      const g = pendingInstallGame;
+      pendingInstallGame = null;
+      closeModals();
+      if (g) runAction('install', g.id);
+    }
+
+    function confirmStreamInstead() {
+      pendingInstallGame = null;
+      closeModals();
+      streamFocusedGame();
     }
 
     function resolveConflictPlay(policy) {
@@ -1394,15 +1906,68 @@ const HTML_UI = `<!doctype html>
       await loadGames();
     }
 
+    function toggleDlBannerExpand() {
+      state.dlExpanded = !state.dlExpanded;
+      renderDownloadBanner();
+    }
+
+    function renderDownloadBanner() {
+      const banner = document.getElementById('dlBanner');
+      if (!banner) return;
+      const t = state.activeTask;
+      const isDl = t && t.type === 'install' && (t.status === 'running' || t.status === 'paused');
+      banner.classList.toggle('visible', Boolean(isDl));
+      banner.classList.toggle('expanded', Boolean(isDl && state.dlExpanded));
+      if (!isDl) return;
+
+      const game = (state.allGames || []).find((g) => String(g.id) === String(t.gameId));
+      const pct = t.percent || 0;
+      const paused = t.status === 'paused';
+      document.getElementById('dlBannerTitle').textContent = (paused ? '⏸ Pausado: ' : '⬇ Descargando: ') + (game?.title || ('Juego #' + t.gameId));
+      document.getElementById('dlBannerPct').textContent = pct + '%';
+      document.getElementById('dlBannerFill').style.width = pct + '%';
+      document.getElementById('dlExpandBtn').textContent = state.dlExpanded ? '▲ Ocultar tamaño' : '▼ Ver tamaño';
+      document.getElementById('dlPauseBtn').textContent = paused ? '▶ Reanudar' : '⏸ Pausar';
+      const totalFallback = game?.size_bytes ? fmtBytes(game.size_bytes) : '';
+      const sizeText = t.downloadedText
+        ? (t.downloadedText + (t.totalText ? ' / ' + t.totalText : (totalFallback ? ' / ' + totalFallback : '')))
+        : (totalFallback ? 'Total estimado: ' + totalFallback : 'Calculando tamaño...');
+      document.getElementById('dlBannerSize').textContent = '📦 Tamaño: ' + sizeText;
+      const lastLog = (t.logs || []).slice(-1)[0] || '';
+      document.getElementById('dlBannerLastLog').textContent = lastLog;
+    }
+
+    async function togglePauseDownload() {
+      if (!state.activeTask) return;
+      const isPaused = state.activeTask.status === 'paused';
+      const endpoint = isPaused ? '/resume' : '/pause';
+      const res = await api('/launcher/api/task/' + state.activeTask.id + endpoint, { method: 'POST' });
+      if (res.task) state.activeTask = res.task;
+      renderDownloadBanner();
+      renderCarousel();
+      if (state.activeTask.status === 'running') pollTask();
+    }
+
+    async function cancelActiveDownload() {
+      if (!state.activeTask) return;
+      if (!confirm('¿Cancelar la descarga actual? (Si reanudás después, continúa desde donde quedó)')) return;
+      const res = await api('/launcher/api/task/' + state.activeTask.id + '/cancel', { method: 'POST' });
+      if (res.task) state.activeTask = res.task;
+      renderDownloadBanner();
+      renderCarousel();
+    }
+
     async function runAction(type, gameId, conflictPolicy = 'cloud') {
       const res = await api('/launcher/api/action', {
         method: 'POST', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({ type, gameId, conflictPolicy })
       });
       state.activeTask = res.task;
+      const game = (state.allGames || []).find((g) => String(g.id) === String(gameId));
       document.getElementById('taskTitle').textContent =
-        (type === 'play' ? '▶ Jugando (Cloud Sync)' : '⬇ Instalando por LAN') + ' — Juego #' + gameId;
-      openModal('taskModal');
+        (type === 'play' ? '▶ Jugando (Cloud Sync)' : '⬇ Instalando') + ' — ' + (game?.title || ('Juego #' + gameId));
+      if (type !== 'install') openModal('taskModal');
+      renderDownloadBanner();
       pollTask();
     }
 
@@ -1411,14 +1976,127 @@ const HTML_UI = `<!doctype html>
       const res = await api('/launcher/api/task/' + state.activeTask.id);
       if (!res.task) return;
       state.activeTask = res.task;
+      const pct = res.task.percent || 0;
       document.getElementById('taskLog').textContent = (res.task.logs || []).join('\\n') || 'Iniciando...';
       document.getElementById('taskStatus').textContent =
         res.task.status === 'running'
-          ? 'En progreso... ' + (res.task.percent ? res.task.percent + '%' : '')
-          : (res.task.status === 'done' ? '✓ Completado' : '✖ Error');
+          ? 'En progreso... ' + pct + '%'
+          : res.task.status === 'paused'
+          ? '⏸ Descarga en pausa (' + pct + '%)'
+          : res.task.status === 'cancelled'
+          ? '✖ Descarga cancelada'
+          : (res.task.status === 'done' ? '✓ Completado (100%)' : '✖ Error');
+      const fill = document.getElementById('taskProgressFill');
+      if (fill) fill.style.width = pct + '%';
+      const sz = document.getElementById('taskSizeInfo');
+      if (sz) sz.textContent = res.task.downloadedText ? (res.task.downloadedText + (res.task.totalText ? ' / ' + res.task.totalText : '')) : '';
+      const isDlActive = res.task.type === 'install' && (res.task.status === 'running' || res.task.status === 'paused');
+      const pBtn = document.getElementById('taskPauseBtn');
+      const cBtn = document.getElementById('taskCancelBtn');
+      if (pBtn) { pBtn.style.display = isDlActive ? 'inline-flex' : 'none'; pBtn.textContent = res.task.status === 'paused' ? '▶ Reanudar' : '⏸ Pausar'; }
+      if (cBtn) cBtn.style.display = isDlActive ? 'inline-flex' : 'none';
+      renderDownloadBanner();
       renderCarousel();
       if (res.task.status === 'running') setTimeout(pollTask, 650);
-      else await loadGames();
+      else if (res.task.status === 'done') await loadGames();
+    }
+
+    // Right-click / Options & SteamGridDB Cover Editor
+    let optionGameId = null;
+    function openGameOptions(idx) {
+      if (typeof idx === 'number' && idx >= 0 && idx < state.games.length) {
+        state.selectedIndex = idx;
+        renderCarousel();
+      }
+      const g = state.games[state.selectedIndex];
+      if (!g) return;
+      optionGameId = g.id;
+      const isInst = Boolean(state.installed[String(g.id)]);
+      document.getElementById('optGameHeader').textContent = '⋮ Opciones — ' + g.title;
+      document.getElementById('optSgdbQuery').value = g.title || '';
+      document.getElementById('optSgdbResults').innerHTML = '';
+      document.getElementById('optSgdbMsg').textContent = 'Tocá Buscar para elegir una carátula HD 600×900 desde SteamGridDB.';
+      document.getElementById('optTitleInput').value = g.title || '';
+      document.getElementById('optPlatformInput').value = g.platform || 'PC';
+      document.getElementById('optCollectionInput').value = g.collection_tag || '';
+      document.getElementById('optCoverUrlInput').value = g.cover_url || '';
+      document.getElementById('optSaveMsg').textContent = '';
+      document.getElementById('optUninstallBtn').style.display = isInst ? 'inline-flex' : 'none';
+      openModal('gameOptionsModal');
+    }
+
+    function moveOptionGame(dir) {
+      moveFocusedGame(dir);
+    }
+
+    async function searchLauncherSgdb() {
+      const q = document.getElementById('optSgdbQuery').value.trim();
+      const provider = document.getElementById('optMetaProvider').value || 'steamgriddb';
+      if (!q) return;
+      document.getElementById('optSgdbMsg').textContent = '🔍 Buscando en ' + provider + '...';
+      document.getElementById('optSgdbResults').innerHTML = '';
+      const res = await api('/launcher/api/metadata/search?q=' + encodeURIComponent(q) + '&provider=' + encodeURIComponent(provider));
+      if (res.error) {
+        document.getElementById('optSgdbMsg').textContent = '✖ ' + res.error;
+        return;
+      }
+      const list = res.results || [];
+      if (!list.length) {
+        document.getElementById('optSgdbMsg').textContent = 'Sin resultados. Probá otro nombre o cambiá de proveedor.';
+        return;
+      }
+      document.getElementById('optSgdbMsg').textContent = 'Tocá una carátula para aplicarla al instante:';
+      window._sgdbHits = list;
+      document.getElementById('optSgdbResults').innerHTML = list.map((r, i) => \`
+        <button type="button" onclick="applyLauncherCover(\${i})"
+                style="display:flex;flex-direction:column;gap:5px;padding:6px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator);cursor:pointer;text-align:left;color:var(--hyb-fg)">
+          \${(r.cover_url || r.header_url)
+            ? \`<img src="\${escHtml(r.cover_url || r.header_url)}" style="width:100%;aspect-ratio:2/3;object-fit:cover;border-radius:7px" />\`
+            : \`<div style="width:100%;aspect-ratio:2/3;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--hyb-muted)">Sin imagen</div>\`}
+          <span style="font-size:11px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;width:100%">\${escHtml(r.title)}</span>
+        </button>\`).join('');
+    }
+
+    async function applyLauncherCover(hitIdx) {
+      const hit = (window._sgdbHits || [])[hitIdx];
+      if (!hit || !optionGameId) return;
+      document.getElementById('optSgdbMsg').textContent = '💾 Guardando carátula en el servidor...';
+      const res = await api('/launcher/api/games/' + optionGameId, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          cover_url: hit.cover_url || hit.header_url || '',
+          backdrop_url: hit.backdrop_url || '',
+        }),
+      });
+      if (res.error) {
+        document.getElementById('optSgdbMsg').textContent = '✖ ' + res.error;
+        return;
+      }
+      document.getElementById('optCoverUrlInput').value = hit.cover_url || hit.header_url || '';
+      document.getElementById('optSgdbMsg').textContent = '✓ Carátula actualizada y guardada.';
+      await loadGames();
+    }
+
+    async function saveLauncherGameMeta() {
+      if (!optionGameId) return;
+      document.getElementById('optSaveMsg').textContent = 'Guardando...';
+      const res = await api('/launcher/api/games/' + optionGameId, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: document.getElementById('optTitleInput').value.trim(),
+          platform: document.getElementById('optPlatformInput').value.trim() || 'PC',
+          collection_tag: document.getElementById('optCollectionInput').value,
+          cover_url: document.getElementById('optCoverUrlInput').value.trim(),
+        }),
+      });
+      if (res.error) {
+        document.getElementById('optSaveMsg').textContent = '✖ ' + res.error;
+        return;
+      }
+      document.getElementById('optSaveMsg').textContent = '✓ Cambios guardados.';
+      await loadGames();
     }
 
     let collectionFilter = 'all';
@@ -1892,15 +2570,69 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/launcher/api/games') {
       const cfg = readJson(CONFIG_PATH, {});
       const route = await resolveActiveServer(cfg);
-      if (!route.url) return json({ games: [], installed: readJson(REGISTRY_PATH, {}) });
-      const r = await fetch(`${route.url}/api/games`, { signal: AbortSignal.timeout(8000) });
+      const localInstalled = readJson(REGISTRY_PATH, {});
+      if (!route.url) return json({ games: [], installed: localInstalled, otherDevices: {} });
+      const myHost = os.hostname();
+      // Report our installed games in background so other PCs/Bazzite know what we have
+      fetch(`${route.url}/api/devices/installs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ device: myHost, platform: process.platform, games: Object.keys(localInstalled) }),
+        signal: AbortSignal.timeout(3000),
+      }).catch(() => {});
+
+      const [r, devRes] = await Promise.all([
+        fetch(`${route.url}/api/games`, { signal: AbortSignal.timeout(8000) }),
+        fetch(`${route.url}/api/devices/installs`, { signal: AbortSignal.timeout(3500) }).catch(() => null),
+      ]);
       const data = await r.json();
+      const otherDevices = {};
+      if (devRes && devRes.ok) {
+        try {
+          const devData = await devRes.json();
+          for (const [devName, info] of Object.entries(devData.devices || {})) {
+            if (devName === myHost) continue;
+            for (const gid of info?.games || []) {
+              const k = String(gid);
+              if (!otherDevices[k]) otherDevices[k] = [];
+              if (!otherDevices[k].includes(devName)) otherDevices[k].push(devName);
+            }
+          }
+        } catch {}
+      }
       return json({
         games: data.games || [],
-        installed: readJson(REGISTRY_PATH, {}),
+        installed: localInstalled,
+        otherDevices,
         activeServer: route.url,
         viaTailscale: route.viaTailscale,
       });
+    }
+    if (url.pathname.startsWith('/launcher/api/games/') && req.method === 'PATCH') {
+      const id = url.pathname.split('/').pop();
+      const body = await readBody(req);
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor no configurado.' }, 400);
+      const r = await fetch(`${route.url}/api/games/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(8000),
+      });
+      return json(await r.json(), r.status);
+    }
+    if (url.pathname === '/launcher/api/metadata/search') {
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor no configurado.' }, 400);
+      const q = url.searchParams.get('q') || '';
+      const provider = url.searchParams.get('provider') || 'steamgriddb';
+      const r = await fetch(
+        `${route.url}/api/metadata/search?q=${encodeURIComponent(q)}&provider=${encodeURIComponent(provider)}`,
+        { signal: AbortSignal.timeout(12000) }
+      );
+      return json(await r.json(), r.status);
     }
     if (url.pathname === '/launcher/api/system-status') {
       const cfg = readJson(CONFIG_PATH, {});
@@ -1920,6 +2652,55 @@ const server = http.createServer(async (req, res) => {
       }
       const task = runClientTask(body.type, body.gameId, argsList);
       return json({ task });
+    }
+    if (url.pathname === '/launcher/api/tasks') {
+      return json({ tasks: Array.from(tasks.values()) });
+    }
+    if (url.pathname.startsWith('/launcher/api/task/') && req.method === 'POST') {
+      const parts = url.pathname.split('/').filter(Boolean);
+      const id = parts[3];
+      const cmd = parts[4];
+      const task = tasks.get(id);
+      if (!task) return json({ error: 'Tarea no encontrada.' }, 404);
+      const child = taskProcs.get(id);
+      if (cmd === 'pause') {
+        task.status = 'paused';
+        task.logs.push('⏸ Descarga pausada por el usuario.');
+        if (child && child.pid) {
+          try {
+            if (process.platform !== 'win32') process.kill(child.pid, 'SIGSTOP');
+            else child.kill('SIGTERM');
+          } catch {}
+        }
+        return json({ ok: true, task });
+      }
+      if (cmd === 'resume') {
+        if (child && child.pid && process.platform !== 'win32') {
+          try {
+            process.kill(child.pid, 'SIGCONT');
+            task.status = 'running';
+            task.logs.push('▶ Descarga reanudada.');
+            return json({ ok: true, task });
+          } catch {}
+        }
+        // Re-spawn download (HTTP Range automatically resumes from partial file)
+        task.status = 'cancelled';
+        const resumed = runClientTask(task.type, task.gameId, task.argsList || ['install', String(task.gameId)]);
+        return json({ ok: true, task: resumed });
+      }
+      if (cmd === 'cancel') {
+        task.status = 'cancelled';
+        task.logs.push('✖ Descarga cancelada por el usuario.');
+        if (child && child.pid) {
+          try {
+            if (process.platform !== 'win32') {
+              try { process.kill(child.pid, 'SIGCONT'); } catch {}
+            }
+            child.kill('SIGTERM');
+          } catch {}
+        }
+        return json({ ok: true, task });
+      }
     }
     if (url.pathname.startsWith('/launcher/api/task/')) {
       const id = url.pathname.split('/').pop();

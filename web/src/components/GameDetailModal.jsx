@@ -55,7 +55,7 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
   const [form, setForm] = useState({});
   const [savingMeta, setSavingMeta] = useState(false);
   const [rawgQuery, setRawgQuery] = useState('');
-  const [metadataProvider, setMetadataProvider] = useState('steam');
+  const [metadataProvider, setMetadataProvider] = useState('steamgriddb');
   const [rawgResults, setRawgResults] = useState([]);
   const [searchingRawg, setSearchingRawg] = useState(false);
   const [saveSuggestions, setSaveSuggestions] = useState([]);

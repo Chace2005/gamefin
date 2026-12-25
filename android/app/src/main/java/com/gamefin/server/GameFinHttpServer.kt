@@ -154,6 +154,31 @@ class GameFinHttpServer(
                     call.respondJson(serializeSettings())
                 }
 
+                get("/api/devices/installs") {
+                    val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
+                    val devices = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    call.respondJson(JSONObject().put("devices", devices))
+                }
+
+                post("/api/devices/installs") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val device = body.optString("device", "").trim()
+                    if (device.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "Falta el nombre del dispositivo."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
+                    val map = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
+                    val entry = JSONObject().apply {
+                        put("platform", body.optString("platform", ""))
+                        put("games", body.optJSONArray("games") ?: JSONArray())
+                        put("updatedAt", java.time.Instant.now().toString())
+                    }
+                    map.put(device, entry)
+                    db.setSetting("device_installs_json", map.toString())
+                    call.respondJson(JSONObject().put("ok", true).put("devices", map))
+                }
+
                 get("/api/update/check") {
                     try {
                         val repo = db.getSetting("github_repo", GitHubUpdater.DEFAULT_REPO)
@@ -668,7 +693,7 @@ class GameFinHttpServer(
                     for (i in 0 until games.length()) {
                         val g = games.getJSONObject(i)
                         if (g.optBoolean("is_missing", false)) continue
-                        if (g.optString("cover_url", "").isNotBlank()) continue
+                        if (g.optString("cover_url", "").isNotBlank() || g.optString("local_cover_path", "").isNotBlank()) continue
                         checked++
                         try {
                             var top: JSONObject? = null

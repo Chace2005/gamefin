@@ -327,15 +327,17 @@ async function downloadWithResume(url, destPath) {
     downloaded += value.length;
 
     const now = Date.now();
-    if (now - lastLog > 400) {
+    if (now - lastLog > 350) {
       lastLog = now;
-      const pct = totalBytes ? ` (${((downloaded / totalBytes) * 100).toFixed(1)}%)` : '';
-      process.stdout.write(`\r⬇ Descargando: ${formatBytes(downloaded)}${pct}   `);
+      const pctNum = totalBytes ? Math.min(100, (downloaded / totalBytes) * 100) : 0;
+      const pct = totalBytes ? ` (${pctNum.toFixed(1)}%)` : '';
+      const totalStr = totalBytes ? ` / ${formatBytes(totalBytes)}` : '';
+      process.stdout.write(`\r⬇ Descargando: ${formatBytes(downloaded)}${totalStr}${pct}   \n`);
     }
   }
   fileStream.end();
   await new Promise((resolve) => fileStream.on('finish', resolve));
-  process.stdout.write(`\r✓ Descarga completa: ${formatBytes(downloaded)}          \n`);
+  process.stdout.write(`\r✓ Descarga completa: ${formatBytes(downloaded)}${totalBytes ? ` / ${formatBytes(totalBytes)}` : ''} (100.0%)\n`);
 }
 
 function extractZip(zipPath, targetDir) {
@@ -384,19 +386,119 @@ function extractZip(zipPath, targetDir) {
   }
 }
 
+function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
+  if (process.platform !== 'linux' || !rawHint) return '';
+  const home = os.homedir();
+  // Map Windows env vars to relative paths inside Proton/Wine drive_c/users/<user>/
+  const clean = rawHint.trim().replace(/\\/g, '/');
+  let winRel = '';
+  if (/^%APPDATA%\//i.test(clean)) winRel = 'AppData/Roaming/' + clean.replace(/^%APPDATA%\//i, '');
+  else if (/^%LOCALAPPDATA%\//i.test(clean)) winRel = 'AppData/Local/' + clean.replace(/^%LOCALAPPDATA%\//i, '');
+  else if (/^%DOCUMENTS%\//i.test(clean)) winRel = 'Documents/' + clean.replace(/^%DOCUMENTS%\//i, '');
+  else if (/^%USERPROFILE%\//i.test(clean)) winRel = clean.replace(/^%USERPROFILE%\//i, '');
+  else return '';
+
+  const userDirs = ['steamuser', os.userInfo().username, 'Public'];
+  const prefixCandidates = [];
+
+  // 1. Exact Steam compatdata prefix if we know the Steam AppID
+  const steamRoots = [
+    path.join(home, '.local', 'share', 'Steam'),
+    path.join(home, '.steam', 'steam'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
+  ];
+  // Also parse libraryfolders.vdf for SD card / secondary Steam libraries
+  const steamAppsDirs = new Set();
+  for (const r of steamRoots) {
+    const sa = path.join(r, 'steamapps');
+    if (fs.existsSync(sa)) {
+      steamAppsDirs.add(sa);
+      const vdf = path.join(sa, 'libraryfolders.vdf');
+      if (fs.existsSync(vdf)) {
+        try {
+          for (const m of fs.readFileSync(vdf, 'utf8').matchAll(/"path"\s+"([^"]+)"/g)) {
+            const extraSa = path.join(m[1], 'steamapps');
+            if (fs.existsSync(extraSa)) steamAppsDirs.add(extraSa);
+          }
+        } catch {}
+      }
+    }
+  }
+
+  if (entry.storeId && /^\d+$/.test(String(entry.storeId))) {
+    for (const sa of steamAppsDirs) {
+      prefixCandidates.push(path.join(sa, 'compatdata', String(entry.storeId), 'pfx'));
+    }
+  }
+
+  // 2. GameFin's own Wine/Proton prefix for this game
+  prefixCandidates.push(getWinePrefixForGame(gameId));
+  prefixCandidates.push(path.join(getWinePrefixForGame(gameId), 'pfx'));
+
+  // 3. Check exact prefix candidates first
+  for (const pfx of prefixCandidates) {
+    for (const u of userDirs) {
+      const candidate = path.join(pfx, 'drive_c', 'users', u, winRel);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+  }
+
+  // 4. Scan all Steam compatdata prefixes & Heroic prefixes for this exact relative save folder
+  for (const sa of steamAppsDirs) {
+    const compatRoot = path.join(sa, 'compatdata');
+    if (!fs.existsSync(compatRoot)) continue;
+    try {
+      for (const ent of fs.readdirSync(compatRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const candidate = path.join(compatRoot, ent.name, 'pfx', 'drive_c', 'users', 'steamuser', winRel);
+        if (fs.existsSync(candidate)) return candidate;
+      }
+    } catch {}
+  }
+
+  const heroicPfxRoot = path.join(home, 'Games', 'Heroic', 'Prefixes');
+  if (fs.existsSync(heroicPfxRoot)) {
+    try {
+      for (const ent of fs.readdirSync(heroicPfxRoot, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        for (const u of userDirs) {
+          const c1 = path.join(heroicPfxRoot, ent.name, 'pfx', 'drive_c', 'users', u, winRel);
+          if (fs.existsSync(c1)) return c1;
+          const c2 = path.join(heroicPfxRoot, ent.name, 'drive_c', 'users', u, winRel);
+          if (fs.existsSync(c2)) return c2;
+        }
+      }
+    } catch {}
+  }
+
+  // Fallback: if Steam AppID is known, return its Proton path even if not created yet
+  if (entry.storeId && /^\d+$/.test(String(entry.storeId))) {
+    for (const sa of steamAppsDirs) {
+      const pfx = path.join(sa, 'compatdata', String(entry.storeId), 'pfx');
+      if (fs.existsSync(pfx)) {
+        return path.join(pfx, 'drive_c', 'users', 'steamuser', winRel);
+      }
+    }
+  }
+  return '';
+}
+
 async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
   const reg = loadRegistry();
   const entry = reg[String(gameId)] || {};
   const gameDir = entry.dir || '';
 
-  if (explicitPath) {
-    return expandSavePath(explicitPath, gameDir);
-  }
+  const rawHint = explicitPath || (gameObj || (await fetchJson(`/api/games/${gameId}`)).game)?.save_path_hint || entry.savePath || '';
+  if (!rawHint) return '';
 
-  const game = gameObj || (await fetchJson(`/api/games/${gameId}`)).game;
-  const hint = game?.save_path_hint || entry.savePath || '';
-  if (!hint) return '';
-  return expandSavePath(hint, gameDir);
+  const nativeExpanded = expandSavePath(rawHint, gameDir);
+  if (fs.existsSync(nativeExpanded)) return nativeExpanded;
+
+  // On Bazzite/Linux, search inside Proton (Steam compatdata), Heroic, and Wine prefixes!
+  const protonPath = findProtonSavePathOnLinux(rawHint, gameId, entry);
+  if (protonPath) return protonPath;
+
+  return nativeExpanded;
 }
 
 async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes }) {
@@ -671,6 +773,7 @@ async function cmdPlay() {
   const gameDir = entry.dir || path.dirname(exePath);
   const explicitSaveDir = getFlag('save-dir', '') || emuConfig?.saveDir || '';
   reg[String(gameId)] = {
+    ...entry,
     title: game.title,
     dir: gameDir,
     exe: romPath || exePath,
@@ -702,20 +805,61 @@ async function cmdPlay() {
     await pullSave(gameId, saveDir, { silentIfEmpty: true, conflictPolicy });
   }
 
-  // 2. Launch game (or emulator with ROM; on Linux/Bazzite wrap .exe with umu-run/wine)
+  // 2. Launch game (or emulator with ROM; on Linux/Bazzite support Steam -applaunch, umu-run, GE-Proton/Proton, wine)
   console.log('\n[2/3] Iniciando juego... (cuando cierres el juego se subirá tu progreso)\n');
   const startTime = Date.now();
   let spawnBin = exePath;
   let spawnArgs = launchArgs;
 
   let spawnEnv = { ...process.env };
-  if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.exe') {
+  const hasCmd = (c) => spawnSync('which', [c], { stdio: 'ignore' }).status === 0;
+
+  if (process.platform === 'linux' && entry.store === 'Steam' && entry.storeId && /^\d+$/.test(String(entry.storeId))) {
+    console.log(`🎮 Steam detectado (AppID ${entry.storeId}): lanzando vía Steam...`);
+    if (hasCmd('steam')) {
+      spawnBin = 'steam';
+      spawnArgs = ['-applaunch', String(entry.storeId)];
+    } else if (hasCmd('flatpak')) {
+      spawnBin = 'flatpak';
+      spawnArgs = ['run', 'com.valvesoftware.Steam', '-applaunch', String(entry.storeId)];
+    } else {
+      spawnBin = 'xdg-open';
+      spawnArgs = [`steam://rungameid/${entry.storeId}`];
+    }
+  } else if (process.platform === 'linux' && path.extname(exePath).toLowerCase() === '.exe') {
     const winePrefix = getWinePrefixForGame(gameId);
     fs.mkdirSync(winePrefix, { recursive: true });
     spawnEnv.WINEPREFIX = winePrefix;
 
-    const hasCmd = (c) => spawnSync('which', [c], { stdio: 'ignore' }).status === 0;
+    const findProtonBin = () => {
+      const home = os.homedir();
+      const searchDirs = [
+        path.join(home, '.steam', 'root', 'compatibilitytools.d'),
+        path.join(home, '.local', 'share', 'Steam', 'compatibilitytools.d'),
+        path.join(home, '.local', 'share', 'Steam', 'steamapps', 'common'),
+        path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'compatibilitytools.d'),
+        path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam', 'steamapps', 'common'),
+      ];
+      for (const dir of searchDirs) {
+        if (!fs.existsSync(dir)) continue;
+        try {
+          const entries = fs
+            .readdirSync(dir, { withFileTypes: true })
+            .filter((e) => e.isDirectory() && /proton/i.test(e.name))
+            .map((e) => e.name)
+            .sort()
+            .reverse();
+          for (const name of entries) {
+            const pBin = path.join(dir, name, 'proton');
+            if (fs.existsSync(pBin)) return pBin;
+          }
+        } catch {}
+      }
+      return '';
+    };
+
     const customRunner = process.env.GAMEFIN_WINE_RUNNER || '';
+    const protonBin = findProtonBin();
     if (customRunner) {
       spawnBin = customRunner;
       spawnArgs = [exePath, ...launchArgs];
@@ -723,10 +867,18 @@ async function cmdPlay() {
       console.log(`🐧 Bazzite/Linux detectado: lanzando .exe con umu-run (WINEPREFIX=${winePrefix})...`);
       spawnBin = 'umu-run';
       spawnArgs = [exePath, ...launchArgs];
+    } else if (protonBin) {
+      console.log(`🐧 Bazzite/Proton detectado: lanzando .exe con ${path.basename(path.dirname(protonBin))}...`);
+      spawnEnv.STEAM_COMPAT_DATA_PATH = winePrefix;
+      spawnEnv.STEAM_COMPAT_CLIENT_INSTALL_PATH = path.join(os.homedir(), '.local', 'share', 'Steam');
+      spawnBin = protonBin;
+      spawnArgs = ['run', exePath, ...launchArgs];
     } else if (hasCmd('wine')) {
       console.log(`🐧 Linux detectado: lanzando .exe con wine (WINEPREFIX=${winePrefix})...`);
       spawnBin = 'wine';
       spawnArgs = [exePath, ...launchArgs];
+    } else {
+      throw new Error('No se encontró umu-run, Proton ni Wine en este sistema para ejecutar un .exe de Windows.');
     }
   }
 
