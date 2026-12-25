@@ -3138,21 +3138,63 @@ const server = http.createServer(async (req, res) => {
           const resObj = applySteamLaunchOptions([{ steamAppId: String(entry.storeId), gameId }], wrapperPath);
           return json(resObj);
         }
-        // Non-Steam game: add directly to Steam shortcuts.vdf with the Cloud Sync wrapper in LaunchOptions!
+        // Non-Steam game: add directly to Steam shortcuts.vdf with Cloud Sync wrapper + Steam Grid artwork (poster, hero, capsule, icon)!
         const exe = entry.exe || entry.dir || '';
         if (!exe) return json({ error: 'Este juego no tiene un ejecutable local vinculado todavía.' }, 400);
         const exeStat = fs.existsSync(exe) && fs.statSync(exe).isFile();
         const startDir = exeStat ? path.dirname(exe) : (entry.dir || path.dirname(exe));
+
+        let artwork = null;
+        let displayTitle = entry.title || `Juego #${gameId}`;
+        try {
+          const cfg = readJson(CONFIG_PATH, {});
+          const route = await resolveActiveServer(cfg);
+          if (route.url) {
+            const gr = await fetch(`${route.url}/api/games/${gameId}`, { signal: AbortSignal.timeout(5000) });
+            if (gr.ok) {
+              const gd = await gr.json();
+              const g = gd.game || gd;
+              if (g?.title) displayTitle = g.title;
+              const toAbs = (u) => (!u ? '' : u.startsWith('http') ? u : `${route.url}${u}`);
+              const posterUrl = toAbs(g?.effective_cover_url || g?.cover_url || '');
+              const heroUrl = toAbs(g?.backdrop_url || '');
+              const fetchImg = async (u) => {
+                if (!u) return null;
+                try {
+                  const ir = await fetch(u, { signal: AbortSignal.timeout(8000) });
+                  if (!ir.ok) return null;
+                  const ct = (ir.headers.get('content-type') || '').toLowerCase();
+                  const ext = ct.includes('png') ? '.png' : ct.includes('webp') ? '.webp' : '.jpg';
+                  return { buf: Buffer.from(await ir.arrayBuffer()), ext };
+                } catch {
+                  return null;
+                }
+              };
+              const [pImg, hImg] = await Promise.all([fetchImg(posterUrl), fetchImg(heroUrl)]);
+              if (pImg || hImg) {
+                artwork = {
+                  posterBuf: pImg?.buf || null,
+                  posterExt: pImg?.ext || '.jpg',
+                  heroBuf: hImg?.buf || null,
+                  heroExt: hImg?.ext || '.jpg',
+                };
+              }
+            }
+          }
+        } catch {}
+
         const resObj = addShortcutToSteam({
-          appName: entry.title || `Juego #${gameId}`,
+          appName: displayTitle,
           exe,
           startDir,
           launchOptions: `${wrapperPath} ${gameId} -- %command%`,
           tags: ['GameFin'],
+          artwork,
         });
+        const artMsg = artwork ? ' + carátula, fondo Hero e ícono copiados a Steam' : '';
         return json({
           ...resObj,
-          message: `✓ "${entry.title}" agregado a Steam con Cloud Saves automático (${wrapperPath} ${gameId} -- %command%). Reiniciá Steam para verlo.`,
+          message: `✓ "${displayTitle}" agregado a Steam con Cloud Saves automático${artMsg}. Reiniciá Steam para verlo.`,
         });
       } catch (err) {
         return json({ error: err.message }, 400);

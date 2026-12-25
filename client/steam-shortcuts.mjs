@@ -124,6 +124,7 @@ export function addShortcutToSteam({
   iconPath = '',
   tags = ['GameFin'],
   steamConfigDirs = null,
+  artwork = null,
 }) {
   const dirs = steamConfigDirs || findSteamUserConfigDirs();
   if (!dirs.length) {
@@ -159,6 +160,37 @@ export function addShortcutToSteam({
       targetKey = String(maxIdx + 1);
     }
 
+    // Write Steam Grid artwork (vertical poster, hero backdrop, horizontal capsule, icon)
+    const gridDir = path.join(cfgDir, 'grid');
+    let effectiveIconPath = iconPath || '';
+    if (artwork && (artwork.posterBuf || artwork.heroBuf)) {
+      fs.mkdirSync(gridDir, { recursive: true });
+      const pExt = artwork.posterExt || '.jpg';
+      const hExt = artwork.heroExt || pExt;
+      if (artwork.posterBuf) {
+        fs.writeFileSync(path.join(gridDir, `${appId}p${pExt}`), artwork.posterBuf);
+        const iconFile = path.join(gridDir, `${appId}_icon${pExt}`);
+        fs.writeFileSync(iconFile, artwork.posterBuf);
+        if (!effectiveIconPath) effectiveIconPath = iconFile;
+        if (!artwork.heroBuf) {
+          fs.writeFileSync(path.join(gridDir, `${appId}${pExt}`), artwork.posterBuf);
+          fs.writeFileSync(path.join(gridDir, `${appId}_hero${pExt}`), artwork.posterBuf);
+        }
+      }
+      if (artwork.heroBuf) {
+        fs.writeFileSync(path.join(gridDir, `${appId}_hero${hExt}`), artwork.heroBuf);
+        fs.writeFileSync(path.join(gridDir, `${appId}${hExt}`), artwork.heroBuf);
+        if (!artwork.posterBuf) {
+          fs.writeFileSync(path.join(gridDir, `${appId}p${hExt}`), artwork.heroBuf);
+        }
+      }
+    } else if (iconPath && fs.existsSync(iconPath)) {
+      fs.mkdirSync(gridDir, { recursive: true });
+      const ext = path.extname(iconPath) || '.png';
+      fs.copyFileSync(iconPath, path.join(gridDir, `${appId}p${ext}`));
+      fs.copyFileSync(iconPath, path.join(gridDir, `${appId}${ext}`));
+    }
+
     const tagsMap = {};
     tags.forEach((t, i) => {
       tagsMap[String(i)] = t;
@@ -169,7 +201,7 @@ export function addShortcutToSteam({
       AppName: appName,
       Exe: quotedExe,
       StartDir: quotedStart,
-      icon: iconPath || '',
+      icon: effectiveIconPath,
       ShortcutPath: '',
       LaunchOptions: launchOptions,
       IsHidden: 0,
@@ -186,16 +218,6 @@ export function addShortcutToSteam({
 
     parsed.shortcuts = shortcuts;
     fs.writeFileSync(vdfPath, serializeBinaryVdf(parsed));
-
-    // Copy icon into Steam grid artwork if provided
-    if (iconPath && fs.existsSync(iconPath)) {
-      const gridDir = path.join(cfgDir, 'grid');
-      fs.mkdirSync(gridDir, { recursive: true });
-      const ext = path.extname(iconPath) || '.png';
-      fs.copyFileSync(iconPath, path.join(gridDir, `${appId}p${ext}`));
-      fs.copyFileSync(iconPath, path.join(gridDir, `${appId}${ext}`));
-    }
-
     updatedPaths.push(vdfPath);
   }
 
