@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.6';
+const LAUNCHER_VERSION = '0.10.7';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -4010,53 +4010,65 @@ function startSelfUpdateTask(downloadUrl, latestVersion, assetName) {
         }
 
         const appRoot = path.resolve(__dirname, '..');
-        const applyPs1 = path.join(tmpDir, 'apply-update.ps1');
-        const logDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'GameFin-Duo');
-        const updateLog = path.join(logDir, 'update.log');
-        const escSrc = extractDir.replace(/'/g, "''");
-        const escDst = appRoot.replace(/'/g, "''");
-        const escTmp = tmpDir.replace(/'/g, "''");
-        const escLog = updateLog.replace(/'/g, "''");
-        const psScript = [
-          `$log = '${escLog}'`,
-          `New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null`,
-          `"=== GameFin Update $(Get-Date) ===" | Out-File $log -Encoding utf8`,
-          'Start-Sleep -Milliseconds 1200',
-          `try { Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue } catch {}`,
-          `try { Wait-Process -Id ${process.pid} -Timeout 6 -ErrorAction SilentlyContinue } catch {}`,
-          'Start-Sleep -Milliseconds 500',
-          `$src = '${escSrc}'`,
-          `$dst = '${escDst}'`,
-          `robocopy $src $dst /E /IS /IT /R:8 /W:1 /NP >> $log 2>&1`,
-          `"robocopy exit=$LASTEXITCODE" | Out-File $log -Append -Encoding utf8`,
-          `$nodeBin = Join-Path $dst 'runtime\\node.exe'`,
-          `$launcherJs = Join-Path $dst 'launcher\\gamefin-launcher.mjs'`,
-          `if (Test-Path $nodeBin) {`,
-          `  $env:GAMEFIN_NO_BROWSER = '1'`,
-          `  $env:GAMEFIN_LAUNCHER_PORT = '${LAUNCHER_PORT}'`,
-          `  Start-Process -FilePath $nodeBin -ArgumentList ('"' + $launcherJs + '"') -WorkingDirectory $dst -WindowStyle Hidden`,
-          `  "restarted node backend" | Out-File $log -Append -Encoding utf8`,
-          `} else {`,
-          `  $exe = Join-Path $dst 'GameFin-Duo.exe'`,
-          `  if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dst }`,
-          `}`,
-          `Start-Sleep -Seconds 2`,
-          `try { Remove-Item -Recurse -Force '${escTmp}' -ErrorAction SilentlyContinue } catch {}`,
-        ].join('\r\n');
-        await fs.promises.writeFile(applyPs1, psScript, 'utf8');
+        task.percent = 94;
+        task.logs.push(`📂 Instalando archivos en: ${appRoot}`);
+
+        // Copy all extracted files directly from Node.js (launcher/*.mjs, client/*, GameFin-Duo.exe, *.ps1, etc.)
+        // Only runtime/node.exe is locked while running (same Node 22 binary), so skip EBUSY on it safely.
+        const copyTree = async (src, dst) => {
+          let copied = 0;
+          let skippedLocked = 0;
+          const walk = async (curSrc, curDst) => {
+            await fs.promises.mkdir(curDst, { recursive: true });
+            const entries = await fs.promises.readdir(curSrc, { withFileTypes: true });
+            for (const ent of entries) {
+              const sPath = path.join(curSrc, ent.name);
+              const dPath = path.join(curDst, ent.name);
+              if (ent.isDirectory()) {
+                await walk(sPath, dPath);
+              } else if (ent.isFile()) {
+                try {
+                  await fs.promises.copyFile(sPath, dPath);
+                  copied += 1;
+                } catch (e) {
+                  if (e.code === 'EBUSY' || e.code === 'EPERM' || e.code === 'EACCES') {
+                    skippedLocked += 1;
+                  } else {
+                    throw e;
+                  }
+                }
+              }
+            }
+          };
+          await walk(src, dst);
+          return { copied, skippedLocked };
+        };
+
+        const { copied, skippedLocked } = await copyTree(extractDir, appRoot);
+        task.logs.push(`✓ ${copied} archivo(s) actualizados${skippedLocked ? ` (${skippedLocked} en uso omitidos)` : ''}.`);
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
 
         task.percent = 100;
         task.exitCode = 0;
         task.status = 'done';
-        task.logs.push('✓ Aplicando actualización con robocopy y reiniciando GameFin Duo...');
+        task.logs.push(`✓ Actualizado a v${latestVersion}. Reiniciando servidor GameFin Duo...`);
 
-        spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', applyPs1], {
+        const nodeBin = path.join(appRoot, 'runtime', 'node.exe');
+        const targetNode = fs.existsSync(nodeBin) ? nodeBin : process.execPath;
+        const targetLauncher = path.join(appRoot, 'launcher', 'gamefin-launcher.mjs');
+        const restartCmd = `ping 127.0.0.1 -n 3 >nul && start "" /B /D "${appRoot}" "${targetNode}" "${targetLauncher}"`;
+        spawn('cmd.exe', ['/c', restartCmd], {
           detached: true,
           stdio: 'ignore',
           windowsHide: true,
+          env: {
+            ...process.env,
+            GAMEFIN_NO_BROWSER: '1',
+            GAMEFIN_LAUNCHER_PORT: String(LAUNCHER_PORT),
+          },
         }).unref();
 
-        setTimeout(() => process.exit(0), 1000);
+        setTimeout(() => process.exit(0), 900);
       } else {
         // Linux / Bazzite AppImage atomic swap + relaunch
         const currentAppImage = path.resolve(process.env.APPIMAGE);
