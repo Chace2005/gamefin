@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.5';
+const LAUNCHER_VERSION = '0.10.6';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1487,6 +1487,7 @@ const HTML_UI = `<!doctype html>
         </div>
         <div class="field-row" style="margin-top:6px;flex-wrap:wrap">
           <button id="confirmInstallBtn" class="action-btn" onclick="confirmStartInstall()">⬇ Descargar e instalar acá</button>
+          <button id="confirmLinkBtn" class="action-btn sec" onclick="confirmLinkLocalFolder()" title="Si ya tenés este juego instalado en esta PC, vinculá su carpeta para sincronizar las mismas partidas">🔗 Ya lo tengo instalado acá</button>
           <button id="confirmStreamBtn" class="action-btn" style="display:none;background:linear-gradient(135deg,#6366f1,#06b6d4)" onclick="confirmStreamInstead()">🌙 Jugar por Stream (Moonlight)</button>
           <button class="action-btn sec" onclick="closeModals()">Cancelar</button>
         </div>
@@ -2539,6 +2540,34 @@ const HTML_UI = `<!doctype html>
       pendingInstallGame = null;
       closeModals();
       streamFocusedGame();
+    }
+
+    async function confirmLinkLocalFolder() {
+      const g = pendingInstallGame;
+      if (!g) return;
+      const picked = await openFolderBrowserModal(state.installDir || '', '🔗 Elegí la carpeta donde ya está instalado "' + g.title + '"');
+      if (picked.cancelled || !picked.path) return;
+      const insp = await api('/launcher/api/stores/inspect-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ folderPath: picked.path }),
+      });
+      if (insp.error) { alert('✖ ' + insp.error); return; }
+      const exe = insp.bestExe || '';
+      if (!exe) {
+        alert('⚠ No se encontró ningún .exe principal dentro de ' + picked.path + '. Elegí la subcarpeta donde está el .exe del juego.');
+        return;
+      }
+      const res = await api('/launcher/api/link-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameId: g.id, title: g.title, exe, savePath: g.save_path_hint || '' }),
+      });
+      if (res.error) { alert('✖ ' + res.error); return; }
+      pendingInstallGame = null;
+      closeModals();
+      await loadGames();
+      alert('✓ "' + g.title + '" vinculado localmente a:\\n' + exe + '\\n\\n¡Tus partidas se sincronizan automáticamente con Bazzite y Google Drive!');
     }
 
     function resolveConflictPlay(policy) {
@@ -4742,6 +4771,25 @@ const server = http.createServer(async (req, res) => {
           .filter(([, e]) => e.storeKey)
           .map(([id, e]) => [e.storeKey, id])
       );
+      const normTitle = (s) =>
+        String(s || '')
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '')
+          .replace(/[^a-z0-9]+/g, ' ')
+          .trim();
+      const serverByNormTitle = new Map();
+      try {
+        const sr = await fetch(`${serverBase}/api/games`, { signal: AbortSignal.timeout(6000) });
+        if (sr.ok) {
+          const sd = await sr.json();
+          for (const sg of sd.games || []) {
+            const k = normTitle(sg.title);
+            if (k && !serverByNormTitle.has(k)) serverByNormTitle.set(k, sg);
+          }
+        }
+      } catch {}
+
       let created = 0;
       let updated = 0;
       const errors = [];
@@ -4751,6 +4799,16 @@ const server = http.createServer(async (req, res) => {
         try {
           let gameId = existingByKey.get(storeKey);
           let savePath = gameId ? reg[gameId].savePath || '' : '';
+          if (!gameId) {
+            // Check if this game ALREADY exists on the GameFin server (e.g. from Bazzite or USB library)
+            // so both PCs share the EXACT SAME gameId and Cloud Saves folder!
+            const matchedServerGame = serverByNormTitle.get(normTitle(g.title));
+            if (matchedServerGame?.id) {
+              gameId = String(matchedServerGame.id);
+              savePath = matchedServerGame.save_path_hint || savePath || '';
+              updated += 1;
+            }
+          }
           if (!gameId) {
             let coverUrl = g.cover_url || '';
             let backdropUrl = g.backdrop_url || '';
