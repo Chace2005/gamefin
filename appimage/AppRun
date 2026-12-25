@@ -7,22 +7,57 @@ LAUNCHER_JS="$HERE/usr/share/gamefin/launcher/gamefin-launcher.mjs"
 PORT="${GAMEFIN_LAUNCHER_PORT:-8099}"
 URL="http://127.0.0.1:${PORT}"
 
-# Start bundled GameFin Duo backend
-GAMEFIN_NO_BROWSER=1 GAMEFIN_LAUNCHER_PORT="$PORT" "$NODE_BIN" "$LAUNCHER_JS" &
-SERVER_PID=$!
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/gamefin-duo"
+mkdir -p "$CONFIG_DIR"
+LOG_FILE="$CONFIG_DIR/launcher.log"
+
+STARTED_SERVER=0
+SERVER_PID=""
+BROWSER_START_TS=0
+
+# Reuse already running GameFin Duo backend if present (prevents EADDRINUSE and ERR_CONNECTION_REFUSED)
+if ! curl -sf "${URL}/launcher/api/state" >/dev/null 2>&1; then
+  nohup env GAMEFIN_NO_BROWSER=1 GAMEFIN_LAUNCHER_PORT="$PORT" "$NODE_BIN" "$LAUNCHER_JS" >>"$LOG_FILE" 2>&1 &
+  SERVER_PID=$!
+  STARTED_SERVER=1
+
+  # Wait until launcher HTTP server is ready (up to ~9 seconds)
+  READY=0
+  for _ in $(seq 1 60); do
+    if curl -sf "${URL}/launcher/api/state" >/dev/null 2>&1; then
+      READY=1
+      break
+    fi
+    if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+      break
+    fi
+    sleep 0.15
+  done
+
+  if [ "$READY" -ne 1 ]; then
+    echo "GameFin Duo backend failed to start on ${URL}. See ${LOG_FILE}" >&2
+    if command -v kdialog >/dev/null 2>&1; then
+      kdialog --error "GameFin Duo no pudo iniciar en ${URL}.\nRevisá el log: ${LOG_FILE}" || true
+    elif command -v zenity >/dev/null 2>&1; then
+      zenity --error --text="GameFin Duo no pudo iniciar en ${URL}.\nRevisá el log: ${LOG_FILE}" || true
+    fi
+    exit 1
+  fi
+fi
 
 cleanup() {
-  kill "$SERVER_PID" 2>/dev/null || true
+  # If the browser handed off the window to an already-running browser instance and exited
+  # immediately (<5s), keep the local backend alive so the opened window does not get ERR_CONNECTION_REFUSED.
+  if [ "$STARTED_SERVER" -eq 1 ] && [ -n "$SERVER_PID" ]; then
+    local now elapsed
+    now=$(date +%s)
+    elapsed=$(( now - BROWSER_START_TS ))
+    if [ "$BROWSER_START_TS" -gt 0 ] && [ "$elapsed" -ge 5 ]; then
+      kill "$SERVER_PID" 2>/dev/null || true
+    fi
+  fi
 }
 trap cleanup EXIT INT TERM
-
-# Wait until launcher HTTP server is ready
-for _ in $(seq 1 40); do
-  if curl -sf "${URL}/launcher/api/state" >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.15
-done
 
 # Extra flags for Steam Gaming Mode (Gamescope / Bazzite)
 EXTRA_FLAGS=()
@@ -30,26 +65,29 @@ if [ -n "${GAMESCOPE_WAYLAND_DISPLAY:-}" ] || [ -n "${SteamDeck:-}" ]; then
   EXTRA_FLAGS+=(--start-fullscreen --kiosk)
 fi
 
-# Prefer frameless --app mode on Chromium-based browsers (native or Flatpak on Bazzite)
+BROWSER_START_TS=$(date +%s)
+NATIVE_PROFILE="$CONFIG_DIR/browser-profile"
+
+# Use an isolated --user-data-dir so Chrome/Chromium/Brave/Edge stays attached as its own
+# app window even when the user already has Chrome open on the desktop (Bazzite/KDE).
 if command -v chromium >/dev/null 2>&1; then
-  chromium --app="$URL" "${EXTRA_FLAGS[@]}"
+  chromium --user-data-dir="$NATIVE_PROFILE" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v google-chrome >/dev/null 2>&1; then
-  google-chrome --app="$URL" "${EXTRA_FLAGS[@]}"
+  google-chrome --user-data-dir="$NATIVE_PROFILE" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v brave-browser >/dev/null 2>&1; then
-  brave-browser --app="$URL" "${EXTRA_FLAGS[@]}"
+  brave-browser --user-data-dir="$NATIVE_PROFILE" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v flatpak >/dev/null 2>&1 && flatpak info org.chromium.Chromium >/dev/null 2>&1; then
-  flatpak run org.chromium.Chromium --app="$URL" "${EXTRA_FLAGS[@]}"
+  flatpak run org.chromium.Chromium --user-data-dir="$HOME/.var/app/org.chromium.Chromium/config/gamefin-duo-profile" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v flatpak >/dev/null 2>&1 && flatpak info com.google.Chrome >/dev/null 2>&1; then
-  flatpak run com.google.Chrome --app="$URL" "${EXTRA_FLAGS[@]}"
+  flatpak run com.google.Chrome --user-data-dir="$HOME/.var/app/com.google.Chrome/config/gamefin-duo-profile" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v flatpak >/dev/null 2>&1 && flatpak info com.brave.Browser >/dev/null 2>&1; then
-  flatpak run com.brave.Browser --app="$URL" "${EXTRA_FLAGS[@]}"
+  flatpak run com.brave.Browser --user-data-dir="$HOME/.var/app/com.brave.Browser/config/gamefin-duo-profile" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v flatpak >/dev/null 2>&1 && flatpak info com.microsoft.Edge >/dev/null 2>&1; then
-  flatpak run com.microsoft.Edge --app="$URL" "${EXTRA_FLAGS[@]}"
+  flatpak run com.microsoft.Edge --user-data-dir="$HOME/.var/app/com.microsoft.Edge/config/gamefin-duo-profile" --class=gamefin-duo --app="$URL" "${EXTRA_FLAGS[@]}" || true
 elif command -v firefox >/dev/null 2>&1; then
-  firefox --new-window "$URL"
+  firefox --new-window "$URL" || true
 elif command -v flatpak >/dev/null 2>&1 && flatpak info org.mozilla.firefox >/dev/null 2>&1; then
-  flatpak run org.mozilla.firefox --new-window "$URL"
+  flatpak run org.mozilla.firefox --new-window "$URL" || true
 else
-  xdg-open "$URL"
-  wait "$SERVER_PID"
+  xdg-open "$URL" || true
 fi

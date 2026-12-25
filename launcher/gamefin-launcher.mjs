@@ -979,10 +979,15 @@ const HTML_UI = `<!doctype html>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
+        <div style="font-size:12px;color:var(--hyb-muted)">🏠 Servidor en Red Local (Wi-Fi de casa)</div>
         <div class="field-row">
           <input id="serverInput" type="url" placeholder="http://192.168.1.50:8097" />
-          <button class="action-btn" onclick="connectServer()">Conectar</button>
           <button class="action-btn sec" onclick="discoverLan()">📡 Buscar en LAN</button>
+        </div>
+        <div style="font-size:12px;color:var(--hyb-muted);margin-top:4px">🌍 Servidor por Tailscale (fuera de casa — cambia automático si no hay LAN)</div>
+        <div class="field-row">
+          <input id="serverTailscaleInput" type="url" placeholder="http://100.x.y.z:8097" />
+          <button class="action-btn" onclick="connectServer()">Guardar y Conectar</button>
         </div>
         <div id="lanStatusMsg" style="font-size:13px;color:var(--hyb-muted)"></div>
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
@@ -1149,7 +1154,8 @@ const HTML_UI = `<!doctype html>
     }
 
     function openServerWeb() {
-      if (state.server) window.open(state.server, '_blank');
+      const target = state.activeServer || state.server || state.tailscaleServer;
+      if (target) window.open(target, '_blank');
       else openModal('serverModal');
     }
 
@@ -1160,17 +1166,23 @@ const HTML_UI = `<!doctype html>
 
     function coverUrlOf(g) {
       if (!g?.effective_cover_url) return '';
-      return g.effective_cover_url.startsWith('http') ? g.effective_cover_url : state.server + g.effective_cover_url;
+      const base = state.activeServer || state.server || state.tailscaleServer || '';
+      return g.effective_cover_url.startsWith('http') ? g.effective_cover_url : base + g.effective_cover_url;
     }
 
     async function init() {
       const cfg = await api('/launcher/api/state');
       state.server = cfg.server || '';
+      state.tailscaleServer = cfg.tailscaleServer || '';
+      state.activeServer = cfg.activeServer || cfg.server || cfg.tailscaleServer || '';
+      state.viaTailscale = Boolean(cfg.viaTailscale);
       state.installed = cfg.installed || {};
       state.emulators = cfg.emulators || {};
       document.getElementById('serverInput').value = state.server;
+      const tsEl = document.getElementById('serverTailscaleInput');
+      if (tsEl) tsEl.value = state.tailscaleServer;
       renderEmulators();
-      if (state.server) await loadGames();
+      if (state.server || state.tailscaleServer) await loadGames();
       else await discoverLan();
     }
 
@@ -1183,21 +1195,27 @@ const HTML_UI = `<!doctype html>
         document.getElementById('serverInput').value = state.server;
         document.getElementById('lanStatusMsg').textContent = '✓ Detectado: ' + res.servers[0].name + ' (' + state.server + ')';
         await connectServer();
+      } else if (state.tailscaleServer) {
+        document.getElementById('lanStatusMsg').textContent = 'Sin LAN — conectando vía Tailscale (' + state.tailscaleServer + ')...';
+        await loadGames();
       } else {
         document.getElementById('onlineDot').classList.add('offline');
         document.getElementById('serverUrlLabel').textContent = 'Sin conexión — tocá aquí';
-        document.getElementById('lanStatusMsg').textContent = 'No se detectó servidor automático. Ingresá la IP de tu tablet arriba.';
+        document.getElementById('lanStatusMsg').textContent = 'No se detectó servidor en LAN. Ingresá la IP LAN o de Tailscale (100.x.y.z:8097).';
         renderCarousel();
       }
     }
 
     async function connectServer() {
       const url = document.getElementById('serverInput').value.trim().replace(/\\/$/, '');
-      if (!url) return;
+      const tsEl = document.getElementById('serverTailscaleInput');
+      const tsUrl = tsEl ? tsEl.value.trim().replace(/\\/$/, '') : (state.tailscaleServer || '');
+      if (!url && !tsUrl) return;
       state.server = url;
+      state.tailscaleServer = tsUrl;
       await api('/launcher/api/server', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ server: url })
+        body: JSON.stringify({ server: url, tailscaleServer: tsUrl })
       });
       await loadGames();
       closeModals();
@@ -1209,11 +1227,15 @@ const HTML_UI = `<!doctype html>
           api('/launcher/api/games'),
           api('/launcher/api/system-status').catch(() => null),
         ]);
+        if (res.error) throw new Error(res.error);
         state.games = res.games || [];
         state.installed = res.installed || {};
+        if (res.activeServer) state.activeServer = res.activeServer;
+        state.viaTailscale = Boolean(res.viaTailscale);
         document.getElementById('onlineDot').classList.remove('offline');
         document.getElementById('serverName').textContent = sys?.hostname || 'GameFin';
-        document.getElementById('serverUrlLabel').textContent = state.server;
+        document.getElementById('serverUrlLabel').textContent =
+          (state.viaTailscale ? '🌍 Tailscale • ' : '🏠 ') + (state.activeServer || state.server || state.tailscaleServer);
 
         const batEl = document.getElementById('tabletBattery');
         if (sys?.battery) {
@@ -1225,6 +1247,7 @@ const HTML_UI = `<!doctype html>
         }
       } catch {
         document.getElementById('onlineDot').classList.add('offline');
+        document.getElementById('serverUrlLabel').textContent = 'Sin conexión — tocá para configurar';
       }
       if (state.selectedIndex >= state.games.length) state.selectedIndex = 0;
       renderCarousel();
@@ -1628,7 +1651,7 @@ const HTML_UI = `<!doctype html>
     }
     async function openStoreScan() {
       openModal('storeScanModal');
-      document.getElementById('storeScanSummary').textContent = '🔍 Buscando juegos de Steam, Epic Games y Microsoft/Xbox...';
+      document.getElementById('storeScanSummary').textContent = '🔍 Buscando juegos de Steam, Epic/Heroic, GOG, Lutris y Microsoft/Xbox...';
       document.getElementById('storeScanList').innerHTML = '';
       document.getElementById('storeScanMsg').textContent = '';
       const res = await api('/launcher/api/stores/scan');
@@ -1639,12 +1662,21 @@ const HTML_UI = `<!doctype html>
       storeScanGames = res.games || [];
       const icons = {
         Steam: '🟦 Steam',
-        'Epic Games': '⬛ Epic Games',
-        'Epic Games (Heroic)': '⬛ Epic (Heroic)',
+        'Epic Games': '⚡ Epic Games',
+        'Epic Games (Heroic)': '🛡️ Epic (Heroic)',
+        'GOG (Heroic)': '🟣 GOG (Heroic)',
+        'Amazon (Heroic)': '📦 Amazon (Heroic)',
+        'Heroic (Externo)': '🛡️ Heroic',
+        'GOG Galaxy': '🟣 GOG Galaxy',
+        Lutris: '🍷 Lutris',
         'Microsoft / Xbox': '🟩 Xbox / Microsoft',
       };
       document.getElementById('storeScanSummary').textContent =
-        'Encontrados ' + res.total + ' juegos • Steam: ' + res.counts.steam + ' • Epic: ' + res.counts.epic + ' • Microsoft/Xbox: ' + res.counts.microsoft +
+        'Encontrados ' + res.total + ' juegos • Steam: ' + (res.counts.steam || 0) +
+        ' • Epic/Heroic: ' + (res.counts.epic || 0) +
+        ((res.counts.gog || 0) ? ' • GOG: ' + res.counts.gog : '') +
+        ((res.counts.lutris || 0) ? ' • Lutris: ' + res.counts.lutris : '') +
+        ((res.counts.microsoft || 0) ? ' • Xbox: ' + res.counts.microsoft : '') +
         (res.alreadyImported ? ' • Ya importados: ' + res.alreadyImported : '');
       document.getElementById('storeScanList').innerHTML = storeScanGames.map((g, i) =>
         '<label style="display:flex;gap:10px;align-items:center;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)">' +
@@ -1789,6 +1821,36 @@ async function readBody(req) {
   return raw ? JSON.parse(raw) : {};
 }
 
+let cachedRoute = { url: '', viaTailscale: false, checkedAt: 0 };
+
+async function resolveActiveServer(cfg, forceRefresh = false) {
+  const lan = String(cfg.server || process.env.GAMEFIN_SERVER || '').replace(/\/$/, '');
+  const ts = String(cfg.tailscaleServer || process.env.GAMEFIN_TAILSCALE_SERVER || '').replace(/\/$/, '');
+  if (!lan && !ts) return { url: '', viaTailscale: false };
+  if (!forceRefresh && cachedRoute.url && Date.now() - cachedRoute.checkedAt < 15000) {
+    return cachedRoute;
+  }
+  const probe = async (u, ms) => {
+    try {
+      const r = await fetch(`${u}/api/system/status`, { signal: AbortSignal.timeout(ms) });
+      return r.ok;
+    } catch {
+      return false;
+    }
+  };
+  if (lan && (await probe(lan, ts ? 1800 : 3000))) {
+    cachedRoute = { url: lan, viaTailscale: /^https?:\/\/100\./.test(lan) || /\.ts\.net/i.test(lan), checkedAt: Date.now() };
+    return cachedRoute;
+  }
+  if (ts && (await probe(ts, 4000))) {
+    cachedRoute = { url: ts, viaTailscale: true, checkedAt: Date.now() };
+    return cachedRoute;
+  }
+  const fallback = lan || ts;
+  cachedRoute = { url: fallback, viaTailscale: fallback === ts && Boolean(ts), checkedAt: Date.now() - 10000 };
+  return cachedRoute;
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -1806,6 +1868,9 @@ const server = http.createServer(async (req, res) => {
       const cfg = readJson(CONFIG_PATH, {});
       return json({
         server: cfg.server || process.env.GAMEFIN_SERVER || '',
+        tailscaleServer: cfg.tailscaleServer || process.env.GAMEFIN_TAILSCALE_SERVER || '',
+        activeServer: cachedRoute.url || cfg.server || cfg.tailscaleServer || '',
+        viaTailscale: cachedRoute.viaTailscale,
         installed: readJson(REGISTRY_PATH, {}),
         emulators: readJson(EMULATORS_PATH, {}),
       });
@@ -1817,28 +1882,39 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/launcher/api/server' && req.method === 'POST') {
       const body = await readBody(req);
       const cfg = readJson(CONFIG_PATH, {});
-      cfg.server = String(body.server || '').replace(/\/$/, '');
+      if (body.server !== undefined) cfg.server = String(body.server || '').replace(/\/$/, '');
+      if (body.tailscaleServer !== undefined) cfg.tailscaleServer = String(body.tailscaleServer || '').replace(/\/$/, '');
       writeJson(CONFIG_PATH, cfg);
-      return json({ ok: true, server: cfg.server });
+      cachedRoute = { url: '', viaTailscale: false, checkedAt: 0 };
+      const route = await resolveActiveServer(cfg, true);
+      return json({ ok: true, server: cfg.server, tailscaleServer: cfg.tailscaleServer || '', activeServer: route.url, viaTailscale: route.viaTailscale });
     }
     if (url.pathname === '/launcher/api/games') {
       const cfg = readJson(CONFIG_PATH, {});
-      if (!cfg.server) return json({ games: [], installed: readJson(REGISTRY_PATH, {}) });
-      const r = await fetch(`${cfg.server}/api/games`);
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ games: [], installed: readJson(REGISTRY_PATH, {}) });
+      const r = await fetch(`${route.url}/api/games`, { signal: AbortSignal.timeout(8000) });
       const data = await r.json();
-      return json({ games: data.games || [], installed: readJson(REGISTRY_PATH, {}) });
+      return json({
+        games: data.games || [],
+        installed: readJson(REGISTRY_PATH, {}),
+        activeServer: route.url,
+        viaTailscale: route.viaTailscale,
+      });
     }
     if (url.pathname === '/launcher/api/system-status') {
       const cfg = readJson(CONFIG_PATH, {});
-      if (!cfg.server) return json({});
-      const r = await fetch(`${cfg.server}/api/system/status`);
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({});
+      const r = await fetch(`${route.url}/api/system/status`, { signal: AbortSignal.timeout(5000) });
       return json(await r.json());
     }
     if (url.pathname === '/launcher/api/action' && req.method === 'POST') {
       const body = await readBody(req);
       const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
       const argsList = [body.type, String(body.gameId)];
-      if (cfg.server) argsList.push('--server', cfg.server);
+      if (route.url) argsList.push('--server', route.url);
       if (body.type === 'play' && ['local', 'cloud'].includes(body.conflictPolicy)) {
         argsList.push('--conflict', body.conflictPolicy);
       }
@@ -2055,7 +2131,9 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/launcher/api/stores/import' && req.method === 'POST') {
       const body = await readBody(req);
       const cfg = readJson(CONFIG_PATH, {});
-      if (!cfg.server) return json({ error: 'Conectá primero tu servidor GameFin (botón Servidor).' }, 400);
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Conectá primero tu servidor GameFin (botón Servidor).' }, 400);
+      const serverBase = route.url;
       const games = Array.isArray(body.games) ? body.games : [];
       const reg = readJson(REGISTRY_PATH, {});
       const existingByKey = new Map(
@@ -2073,14 +2151,43 @@ const server = http.createServer(async (req, res) => {
           let gameId = existingByKey.get(storeKey);
           let savePath = gameId ? reg[gameId].savePath || '' : '';
           if (!gameId) {
-            const r = await fetch(`${cfg.server}/api/games/external`, {
+            let coverUrl = g.cover_url || '';
+            let backdropUrl = g.backdrop_url || '';
+            let releaseYear = g.release_year || null;
+            let genres = g.genres || '';
+            let description = g.description || '';
+            if (!coverUrl) {
+              try {
+                const mr = await fetch(
+                  `${serverBase}/api/metadata/search?q=${encodeURIComponent(g.title)}&source=steam`,
+                  { signal: AbortSignal.timeout(4000) }
+                );
+                if (mr.ok) {
+                  const md = await mr.json();
+                  const best = md.results?.[0];
+                  if (best) {
+                    coverUrl = best.cover_url || best.header_url || '';
+                    backdropUrl = best.backdrop_url || '';
+                    releaseYear = best.release_year || null;
+                    genres = best.genres || '';
+                    description = best.description || '';
+                  }
+                }
+              } catch {
+                // ignore metadata lookup failures
+              }
+            }
+            const r = await fetch(`${serverBase}/api/games/external`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
                 title: g.title,
                 platform: g.platform || 'PC',
-                cover_url: g.cover_url || '',
-                backdrop_url: g.backdrop_url || '',
+                release_year: releaseYear,
+                genres,
+                description,
+                cover_url: coverUrl,
+                backdrop_url: backdropUrl,
                 notes: g.notes || `Importado desde ${g.store}`,
               }),
             });
@@ -2090,7 +2197,7 @@ const server = http.createServer(async (req, res) => {
             savePath = data.game.save_path_hint || '';
             if (!savePath) {
               try {
-                const sr = await fetch(`${cfg.server}/api/games/${gameId}/detect-save-path`);
+                const sr = await fetch(`${serverBase}/api/games/${gameId}/detect-save-path`);
                 const sd = await sr.json();
                 savePath = sd.suggestions?.[0]?.path || '';
               } catch {
@@ -2121,7 +2228,7 @@ const server = http.createServer(async (req, res) => {
       let sunshineMsg = '';
       if (body.syncSunshine) {
         try {
-          const s = syncGamesToSunshine(reg, CLIENT_SCRIPT, cfg.server);
+          const s = syncGamesToSunshine(reg, CLIENT_SCRIPT, serverBase);
           sunshineMsg = s.error ? `\n⚠ Sunshine: ${s.error}` : `\n🌙 Sunshine/Moonlight: ${s.message || 'apps exportadas.'}`;
         } catch (err) {
           sunshineMsg = `\n⚠ Sunshine: ${err.message}`;
@@ -2138,8 +2245,9 @@ const server = http.createServer(async (req, res) => {
       const id = url.pathname.split('/').pop();
       const body = await readBody(req);
       const cfg = readJson(CONFIG_PATH, {});
-      if (!cfg.server) return json({ error: 'Servidor no configurado.' }, 400);
-      const r = await fetch(`${cfg.server}/api/games/${id}/collection`, {
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor no configurado.' }, 400);
+      const r = await fetch(`${route.url}/api/games/${id}/collection`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ collection_tag: String(body.collection_tag || '') }),
@@ -2219,10 +2327,12 @@ const activeQueueIds = new Set();
 async function pollRemoteInstallQueue() {
   try {
     const cfg = readJson(CONFIG_PATH, {});
-    if (!cfg.server) return;
+    const route = await resolveActiveServer(cfg);
+    if (!route.url) return;
+    const serverBase = route.url;
     const host = os.hostname();
     const r = await fetch(
-      `${cfg.server}/api/remote-queue?device=${encodeURIComponent(host)}&status=pending`,
+      `${serverBase}/api/remote-queue?device=${encodeURIComponent(host)}&status=pending`,
       { signal: AbortSignal.timeout(4000) }
     );
     if (!r.ok) return;
@@ -2231,17 +2341,17 @@ async function pollRemoteInstallQueue() {
       if (activeQueueIds.has(item.id)) continue;
       if (item.action !== 'install') continue;
       activeQueueIds.add(item.id);
-      await fetch(`${cfg.server}/api/remote-queue/${item.id}/ack`, {
+      await fetch(`${serverBase}/api/remote-queue/${item.id}/ack`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ status: 'running' }),
       }).catch(() => {});
       console.log(`📱 Instalación remota recibida desde la web: #${item.game_id} (${item.game_title || ''})`);
-      const task = runClientTask('install', item.game_id, ['install', String(item.game_id), '--server', cfg.server]);
+      const task = runClientTask('install', item.game_id, ['install', String(item.game_id), '--server', serverBase]);
       const watch = setInterval(async () => {
         if (task.status === 'done' || task.status === 'error') {
           clearInterval(watch);
-          await fetch(`${cfg.server}/api/remote-queue/${item.id}/ack`, {
+          await fetch(`${serverBase}/api/remote-queue/${item.id}/ack`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ status: task.status === 'done' ? 'done' : 'error' }),

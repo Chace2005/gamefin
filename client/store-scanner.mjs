@@ -5,7 +5,10 @@ import path from 'node:path';
 /**
  * Automatically detects locally installed PC games from:
  * - Steam (Windows & Linux/Bazzite libraryfolders.vdf + appmanifest_*.acf)
- * - Epic Games Store (Windows ProgramData Manifests *.item + Heroic on Bazzite/Linux)
+ * - Epic Games Store (Windows ProgramData Manifests *.item)
+ * - Heroic Games Launcher (Native & Bazzite Flatpak: Epic/Legendary, GOG, Amazon/Nile, Sideloaded)
+ * - Lutris (Native & Bazzite Flatpak YAML game configs)
+ * - GOG Galaxy (Windows goggame-*.info folders)
  * - Microsoft Store / Xbox Game Pass PC (XboxGames folders + MicrosoftGame.config)
  *
  * Detected games can be registered in GameFin with 1 click for Cloud Saves (Disk + Google Drive)
@@ -137,7 +140,7 @@ export function scanSteamGames(customRoots = null) {
 }
 
 /**
- * 2. Detect Epic Games Store (Windows Manifests *.item + Heroic on Bazzite/Linux)
+ * 2. Detect Epic Games Store (Windows Manifests *.item) + Heroic (Native & Bazzite Flatpak: Epic, GOG, Amazon, Sideloaded)
  */
 export function scanEpicGames(customManifestDirs = null) {
   const games = [];
@@ -184,40 +187,237 @@ export function scanEpicGames(customManifestDirs = null) {
     }
   }
 
-  // Heroic Games Launcher (Bazzite / Linux Epic & GOG)
-  const heroicInstalled = path.join(os.homedir(), '.config', 'heroic', 'legendaryConfig', 'legendary', 'installed.json');
-  if (fs.existsSync(heroicInstalled)) {
-    try {
-      const data = JSON.parse(fs.readFileSync(heroicInstalled, 'utf8'));
-      for (const [appName, info] of Object.entries(data || {})) {
-        const title = info.title || appName;
-        const installLoc = info.install_path || '';
-        if (!installLoc || seen.has(title.toLowerCase())) continue;
-        seen.add(title.toLowerCase());
-        const exe =
-          info.executable && fs.existsSync(path.join(installLoc, info.executable))
-            ? path.join(installLoc, info.executable)
-            : findLikelyExeInDir(installLoc, title);
-        games.push({
-          store: 'Epic Games (Heroic)',
-          storeId: appName,
-          title,
-          platform: 'PC',
-          dir: installLoc,
-          exe: exe || installLoc,
-          cover_url: '',
-          backdrop_url: '',
-          notes: 'Detectado automáticamente desde Heroic / Epic Games',
-        });
-      }
-    } catch {}
+  // Heroic Games Launcher (Native Linux + Bazzite Flatpak + Windows)
+  const heroicBases = [
+    path.join(os.homedir(), '.config', 'heroic'),
+    path.join(os.homedir(), '.var', 'app', 'com.heroicgameslauncher.hgl', 'config', 'heroic'),
+  ];
+  if (process.platform === 'win32' && process.env.APPDATA) {
+    heroicBases.push(path.join(process.env.APPDATA, 'heroic'));
+  }
+
+  for (const base of heroicBases) {
+    if (!fs.existsSync(base)) continue;
+
+    // 2a. Heroic -> Epic (Legendary)
+    const legendaryInstalled = path.join(base, 'legendaryConfig', 'legendary', 'installed.json');
+    if (fs.existsSync(legendaryInstalled)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(legendaryInstalled, 'utf8'));
+        for (const [appName, info] of Object.entries(data || {})) {
+          const title = info.title || appName;
+          const installLoc = info.install_path || '';
+          if (!installLoc || seen.has(title.toLowerCase())) continue;
+          seen.add(title.toLowerCase());
+          const exe =
+            info.executable && fs.existsSync(path.join(installLoc, info.executable))
+              ? path.join(installLoc, info.executable)
+              : findLikelyExeInDir(installLoc, title);
+          games.push({
+            store: 'Epic Games (Heroic)',
+            storeId: appName,
+            title,
+            platform: 'PC',
+            dir: installLoc,
+            exe: exe || installLoc,
+            cover_url: '',
+            backdrop_url: '',
+            notes: 'Detectado automáticamente desde Heroic / Epic Games',
+          });
+        }
+      } catch {}
+    }
+
+    // 2b. Heroic -> GOG
+    const gogInstalled = path.join(base, 'gog_store', 'installed.json');
+    if (fs.existsSync(gogInstalled)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(gogInstalled, 'utf8'));
+        const list = Array.isArray(data?.installed) ? data.installed : [];
+        for (const info of list) {
+          const installLoc = info.install_path || '';
+          const title = info.title || (installLoc ? path.basename(installLoc) : info.appName);
+          if (!title || !installLoc || seen.has(title.toLowerCase())) continue;
+          seen.add(title.toLowerCase());
+          const exe = findLikelyExeInDir(installLoc, title);
+          games.push({
+            store: 'GOG (Heroic)',
+            storeId: String(info.appName || title),
+            title,
+            platform: 'PC',
+            dir: installLoc,
+            exe: exe || installLoc,
+            cover_url: '',
+            backdrop_url: '',
+            notes: 'Detectado automáticamente desde Heroic / GOG',
+          });
+        }
+      } catch {}
+    }
+
+    // 2c. Heroic -> Amazon Games (Nile)
+    const nileInstalled = path.join(base, 'nile_config', 'nile', 'installed.json');
+    if (fs.existsSync(nileInstalled)) {
+      try {
+        const list = JSON.parse(fs.readFileSync(nileInstalled, 'utf8'));
+        for (const info of Array.isArray(list) ? list : []) {
+          const installLoc = info.path || '';
+          const title = info.title || (installLoc ? path.basename(installLoc) : info.id);
+          if (!title || !installLoc || seen.has(title.toLowerCase())) continue;
+          seen.add(title.toLowerCase());
+          const exe = findLikelyExeInDir(installLoc, title);
+          games.push({
+            store: 'Amazon (Heroic)',
+            storeId: String(info.id || title),
+            title,
+            platform: 'PC',
+            dir: installLoc,
+            exe: exe || installLoc,
+            cover_url: '',
+            backdrop_url: '',
+            notes: 'Detectado automáticamente desde Heroic / Amazon Games',
+          });
+        }
+      } catch {}
+    }
+
+    // 2d. Heroic -> Sideloaded games (non-store games added to Heroic)
+    const sideloadFile = path.join(base, 'sideload_apps', 'library.json');
+    if (fs.existsSync(sideloadFile)) {
+      try {
+        const data = JSON.parse(fs.readFileSync(sideloadFile, 'utf8'));
+        const list = Array.isArray(data?.games) ? data.games : [];
+        for (const info of list) {
+          const title = info.title || '';
+          const exe = info.install?.executable || '';
+          const dir = exe ? path.dirname(exe) : '';
+          if (!title || seen.has(title.toLowerCase())) continue;
+          seen.add(title.toLowerCase());
+          games.push({
+            store: 'Heroic (Externo)',
+            storeId: String(info.app_name || title),
+            title,
+            platform: 'PC',
+            dir,
+            exe,
+            cover_url: info.art_cover || '',
+            backdrop_url: info.art_square || '',
+            notes: 'Detectado automáticamente desde Heroic (Sideload)',
+          });
+        }
+      } catch {}
+    }
   }
 
   return games;
 }
 
 /**
- * 3. Detect Microsoft Store / Xbox Game Pass PC games (C:\XboxGames, D:\XboxGames, etc.)
+ * 3. Detect Lutris games (Native & Bazzite Flatpak YAML configs)
+ */
+export function scanLutrisGames() {
+  if (process.platform === 'win32') return [];
+  const lutrisConfigDirs = [
+    path.join(os.homedir(), '.config', 'lutris', 'games'),
+    path.join(os.homedir(), '.var', 'app', 'net.lutris.Lutris', 'config', 'lutris', 'games'),
+  ];
+  const games = [];
+  const seen = new Set();
+
+  for (const cfgDir of lutrisConfigDirs) {
+    if (!fs.existsSync(cfgDir)) continue;
+    let files;
+    try {
+      files = fs.readdirSync(cfgDir).filter((f) => f.endsWith('.yml') || f.endsWith('.yaml'));
+    } catch {
+      continue;
+    }
+    for (const f of files) {
+      try {
+        const raw = fs.readFileSync(path.join(cfgDir, f), 'utf8');
+        const exe = raw.match(/^\s+exe:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, '') || '';
+        const workingDir = raw.match(/^\s+working_dir:\s*(.+)$/m)?.[1]?.trim().replace(/^['"]|['"]$/g, '') || '';
+        const slug = f.replace(/-\d+\.ya?ml$/i, '').replace(/\.ya?ml$/i, '');
+        const title = slug
+          .split(/[-_]+/)
+          .filter(Boolean)
+          .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+          .join(' ');
+        if (!title || seen.has(title.toLowerCase())) continue;
+        seen.add(title.toLowerCase());
+        const dir = workingDir || (exe ? path.dirname(exe) : '');
+        games.push({
+          store: 'Lutris',
+          storeId: slug,
+          title,
+          platform: 'PC',
+          dir,
+          exe,
+          cover_url: '',
+          backdrop_url: '',
+          notes: 'Detectado automáticamente desde Lutris',
+        });
+      } catch {}
+    }
+  }
+  return games;
+}
+
+/**
+ * 4. Detect GOG Galaxy games on Windows (goggame-*.info)
+ */
+export function scanGogWindowsGames() {
+  if (process.platform !== 'win32') return [];
+  const bases = [
+    path.join(process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)', 'GOG Galaxy', 'Games'),
+    'C:\\GOG Games',
+    'D:\\GOG Games',
+    'E:\\GOG Games',
+  ];
+  const games = [];
+  const seen = new Set();
+  for (const base of bases) {
+    if (!fs.existsSync(base)) continue;
+    let entries;
+    try {
+      entries = fs.readdirSync(base, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const dir = path.join(base, ent.name);
+      let title = ent.name;
+      let gameId = ent.name;
+      try {
+        const infoFile = fs.readdirSync(dir).find((f) => /^goggame-\d+\.info$/i.test(f));
+        if (infoFile) {
+          const data = JSON.parse(fs.readFileSync(path.join(dir, infoFile), 'utf8'));
+          if (data.name) title = data.name;
+          if (data.gameId) gameId = String(data.gameId);
+        }
+      } catch {}
+      if (seen.has(title.toLowerCase())) continue;
+      seen.add(title.toLowerCase());
+      const exe = findLikelyExeInDir(dir, title);
+      games.push({
+        store: 'GOG Galaxy',
+        storeId: gameId,
+        title,
+        platform: 'PC',
+        dir,
+        exe: exe || dir,
+        cover_url: '',
+        backdrop_url: '',
+        notes: 'Detectado automáticamente desde GOG Galaxy',
+      });
+    }
+  }
+  return games;
+}
+
+/**
+ * 5. Detect Microsoft Store / Xbox Game Pass PC games (C:\XboxGames, D:\XboxGames, etc.)
  */
 export function scanMicrosoftXboxGames(customXboxDirs = null) {
   const dirs =
@@ -283,15 +483,24 @@ export function scanMicrosoftXboxGames(customXboxDirs = null) {
 }
 
 /**
- * Runs all 3 store scanners (Steam + Epic Games + Microsoft/Xbox) and returns combined list
+ * Runs all store scanners (Steam + Epic/Heroic + GOG + Lutris + Microsoft/Xbox) and returns combined list
  */
 export function scanAllInstalledStoreGames(opts = {}) {
   const steam = scanSteamGames(opts.steamRoots || null);
   const epic = scanEpicGames(opts.epicDirs || null);
+  const lutris = scanLutrisGames();
+  const gogWin = scanGogWindowsGames();
   const xbox = scanMicrosoftXboxGames(opts.xboxDirs || null);
+  const all = [...steam, ...epic, ...gogWin, ...lutris, ...xbox];
   return {
-    total: steam.length + epic.length + xbox.length,
-    counts: { steam: steam.length, epic: epic.length, microsoft: xbox.length },
-    games: [...steam, ...epic, ...xbox],
+    total: all.length,
+    counts: {
+      steam: steam.length,
+      epic: epic.length,
+      gog: gogWin.length,
+      lutris: lutris.length,
+      microsoft: xbox.length,
+    },
+    games: all,
   };
 }
