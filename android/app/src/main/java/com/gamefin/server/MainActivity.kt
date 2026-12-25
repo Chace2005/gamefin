@@ -198,6 +198,10 @@ class MainActivity : AppCompatActivity() {
                         tvUpdateStatus.text = "Nueva versión disponible: v${info.latestVersion} (actual: v${info.currentVersion})"
                         tvUpdateStatus.setTextColor(0xFF00A4DC.toInt())
                         btnInstallUpdate.visibility = android.view.View.VISIBLE
+                    } else if (info.updateAvailable) {
+                        tvUpdateStatus.text = "Nueva versión v${info.latestVersion} publicada, pero el APK aún se está compilando en GitHub. Probá en 1 min."
+                        tvUpdateStatus.setTextColor(0xFFFBBF24.toInt())
+                        btnInstallUpdate.visibility = android.view.View.GONE
                     } else {
                         tvUpdateStatus.text = "✓ Estás al día (v${info.currentVersion})"
                         tvUpdateStatus.setTextColor(0xFF34D399.toInt())

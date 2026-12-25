@@ -103,7 +103,7 @@ object DiskMonitor {
             candidates.add(Triple(v.name, v.path, v.kind))
         }
         runCatching {
-            val db = GameFinDatabase(context)
+            val db = GameFinDb(context)
             val libs = db.listLibraries()
             for (i in 0 until libs.length()) {
                 val lib = libs.getJSONObject(i)
