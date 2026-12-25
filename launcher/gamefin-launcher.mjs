@@ -8,7 +8,11 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
 import { detectSaveConflict, expandSavePath } from '../client/save-sync.mjs';
-import { addShortcutToSteam } from '../client/steam-shortcuts.mjs';
+import {
+  addShortcutToSteam,
+  applySteamLaunchOptions,
+  ensureSteamWrapperScript,
+} from '../client/steam-shortcuts.mjs';
 import { scanAllInstalledStoreGames } from '../client/store-scanner.mjs';
 import {
   diagnoseStreamingConnection,
@@ -1172,10 +1176,11 @@ const HTML_UI = `<!doctype html>
         <div id="lanStatusMsg" style="font-size:13px;color:var(--hyb-muted)"></div>
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
           <strong style="font-size:13px;color:var(--hyb-fg)">🎮 Steam Gaming Mode (Bazzite / SteamOS)</strong>
-          <div class="field-row">
+          <div class="field-row" style="flex-wrap:wrap">
             <button class="action-btn sec" onclick="addGameFinToSteam()">🎮 Añadir GameFin Duo a Steam (1-clic)</button>
+            <button class="action-btn" onclick="syncAllSteamLaunchOptions()">⚡ Activar Cloud Sync automático en juegos de Steam</button>
           </div>
-          <div id="steamShortcutMsg" style="font-size:12px;color:#34d399"></div>
+          <div id="steamShortcutMsg" style="font-size:12px;color:#34d399;white-space:pre-line"></div>
         </div>
       </div>
     </div>
@@ -1348,6 +1353,14 @@ const HTML_UI = `<!doctype html>
               <input id="optSavePathInput" type="text" placeholder="Ruta de saves (vacío = autodetección automática en Proton/Steam/PC)" />
               <button class="action-btn sec" onclick="closeModals();runAction('save-push', optionGameId)">⬆ Subir save ahora</button>
               <button class="action-btn sec" onclick="closeModals();runAction('save-pull', optionGameId)">⬇ Bajar save</button>
+            </div>
+            <div style="display:flex;flex-direction:column;gap:5px;padding-top:4px">
+              <span style="font-size:11px;color:var(--hyb-muted)">⚡ Parámetro para Steam (guarda en segundo plano al jugar desde Steam / Gaming Mode):</span>
+              <div class="field-row">
+                <input id="optSteamWrapCmd" type="text" readonly style="font-family:monospace;font-size:11px" />
+                <button class="action-btn sec" onclick="copySteamWrapCmd()">📋 Copiar</button>
+                <button class="action-btn sec" onclick="addOptionGameToSteam()">🎮 Activar en Steam</button>
+              </div>
             </div>
           </div>
           <div id="optSaveMsg" style="font-size:12px;color:#34d399"></div>
@@ -2030,6 +2043,8 @@ const HTML_UI = `<!doctype html>
       document.getElementById('optCoverUrlInput').value = g.cover_url || '';
       const spEl = document.getElementById('optSavePathInput');
       if (spEl) spEl.value = g.save_path_hint || state.installed[String(g.id)]?.savePath || '';
+      const swEl = document.getElementById('optSteamWrapCmd');
+      if (swEl) swEl.value = '~/.local/bin/gamefin-steam-wrap ' + g.id + ' -- %command%';
       document.getElementById('optSaveMsg').textContent = '';
       document.getElementById('optUninstallBtn').style.display = isInst ? 'inline-flex' : 'none';
       openModal('gameOptionsModal');
@@ -2333,6 +2348,34 @@ const HTML_UI = `<!doctype html>
       document.getElementById('steamShortcutMsg').textContent = 'Agregando GameFin Duo a Steam Gaming Mode...';
       const res = await api('/launcher/api/steam/add-launcher', { method: 'POST' });
       document.getElementById('steamShortcutMsg').textContent = res.error ? '✖ ' + res.error : res.message;
+    }
+
+    async function syncAllSteamLaunchOptions() {
+      document.getElementById('steamShortcutMsg').textContent = '⚡ Instalando ~/.local/bin/gamefin-steam-wrap y configurando parámetros en Steam...';
+      const res = await api('/launcher/api/steam/sync-launch-options', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      document.getElementById('steamShortcutMsg').textContent = res.error ? '✖ ' + res.error : res.message;
+    }
+
+    function copySteamWrapCmd() {
+      const el = document.getElementById('optSteamWrapCmd');
+      if (!el) return;
+      navigator.clipboard?.writeText(el.value).catch(() => { el.select(); document.execCommand('copy'); });
+      document.getElementById('optSaveMsg').textContent = '📋 Copiado! Pegalo en Steam → Propiedades → Parámetros de lanzamiento.';
+    }
+
+    async function addOptionGameToSteam() {
+      if (!optionGameId) return;
+      document.getElementById('optSaveMsg').textContent = '🎮 Configurando juego en Steam con Cloud Saves automático...';
+      const res = await api('/launcher/api/steam/add-game', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameId: optionGameId }),
+      });
+      document.getElementById('optSaveMsg').textContent = res.error ? '✖ ' + res.error : res.message;
     }
 
     let storeScanGames = [];
@@ -2906,6 +2949,69 @@ const server = http.createServer(async (req, res) => {
         return json({ error: err.message }, 400);
       }
     }
+    if (url.pathname === '/launcher/api/steam/sync-launch-options' && req.method === 'POST') {
+      try {
+        const steamWrapJsPath = path.resolve(__dirname, '../client/steam-wrap.mjs');
+        const { wrapperPath } = ensureSteamWrapperScript({
+          appImagePath: process.env.APPIMAGE || '',
+          nodePath: process.execPath,
+          steamWrapJsPath,
+        });
+        const reg = readJson(REGISTRY_PATH, {});
+        const appEntries = [];
+        for (const [gameId, entry] of Object.entries(reg)) {
+          if (entry?.store === 'Steam' && entry?.storeId && /^\d+$/.test(String(entry.storeId))) {
+            appEntries.push({ steamAppId: String(entry.storeId), gameId: String(gameId) });
+          }
+        }
+        const resObj = applySteamLaunchOptions(appEntries, wrapperPath);
+        return json(resObj);
+      } catch (err) {
+        return json({ error: err.message }, 400);
+      }
+    }
+    if (url.pathname === '/launcher/api/steam/add-game' && req.method === 'POST') {
+      try {
+        const body = await readBody(req);
+        const gameId = String(body.gameId || '').trim();
+        if (!gameId) return json({ error: 'Falta gameId.' }, 400);
+        const steamWrapJsPath = path.resolve(__dirname, '../client/steam-wrap.mjs');
+        const { wrapperPath } = ensureSteamWrapperScript({
+          appImagePath: process.env.APPIMAGE || '',
+          nodePath: process.execPath,
+          steamWrapJsPath,
+        });
+        const reg = readJson(REGISTRY_PATH, {});
+        const entry = reg[gameId];
+        if (!entry) {
+          return json({
+            ok: true,
+            wrapperPath,
+            message: `✓ Wrapper instalado en ${wrapperPath}. Pegá en Steam → Propiedades → Parámetros de lanzamiento:\n${wrapperPath} ${gameId} -- %command%`,
+          });
+        }
+        if (entry.store === 'Steam' && entry.storeId && /^\d+$/.test(String(entry.storeId))) {
+          const resObj = applySteamLaunchOptions([{ steamAppId: String(entry.storeId), gameId }], wrapperPath);
+          return json(resObj);
+        }
+        // Non-Steam game: add directly to Steam shortcuts.vdf with the Cloud Sync wrapper in LaunchOptions!
+        const exe = entry.exe || entry.dir || '';
+        if (!exe) return json({ error: 'Este juego no tiene un ejecutable local vinculado todavía.' }, 400);
+        const resObj = addShortcutToSteam({
+          appName: entry.title || `Juego #${gameId}`,
+          exe,
+          startDir: entry.dir || path.dirname(exe),
+          launchOptions: `${wrapperPath} ${gameId} -- %command%`,
+          tags: ['GameFin'],
+        });
+        return json({
+          ...resObj,
+          message: `✓ "${entry.title}" agregado a Steam con Cloud Saves automático (${wrapperPath} ${gameId} -- %command%). Reiniciá Steam para verlo.`,
+        });
+      } catch (err) {
+        return json({ error: err.message }, 400);
+      }
+    }
     if (url.pathname === '/launcher/api/stores/scan') {
       const result = scanAllInstalledStoreGames();
       const reg = readJson(REGISTRY_PATH, {});
@@ -3162,6 +3268,15 @@ async function pollRemoteInstallQueue() {
 server.listen(LAUNCHER_PORT, '127.0.0.1', () => {
   const url = `http://127.0.0.1:${LAUNCHER_PORT}`;
   console.log(`\n🎮 GameFin Duo (Switch 2 PC Launcher) listo en ${url} (Dispositivo: ${os.hostname()})\n`);
+  if (process.platform === 'linux') {
+    try {
+      ensureSteamWrapperScript({
+        appImagePath: process.env.APPIMAGE || '',
+        nodePath: process.execPath,
+        steamWrapJsPath: path.resolve(__dirname, '../client/steam-wrap.mjs'),
+      });
+    } catch {}
+  }
   ensurePowerAgentServer();
   const queueTimer = setInterval(pollRemoteInstallQueue, 20000);
   queueTimer.unref?.();

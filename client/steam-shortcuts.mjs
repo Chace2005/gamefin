@@ -207,3 +207,107 @@ export function addShortcutToSteam({
     message: `✓ "${appName}" agregado a Steam Gaming Mode (${updatedPaths.length} perfil/es). Reiniciá Steam para verlo en tu biblioteca.`,
   };
 }
+
+/**
+ * Installs/updates ~/.local/bin/gamefin-steam-wrap so Steam Launch Options work permanently
+ * even when GameFin Duo is updated via Gear Lever AppImage.
+ */
+export function ensureSteamWrapperScript({ appImagePath = '', nodePath = process.execPath, steamWrapJsPath = '' }) {
+  const binDir = path.join(os.homedir(), '.local', 'bin');
+  fs.mkdirSync(binDir, { recursive: true });
+  const wrapperPath = path.join(binDir, 'gamefin-steam-wrap');
+  const scriptBody = appImagePath
+    ? `#!/usr/bin/env bash\nexec "${appImagePath}" --steam-wrap "$@"\n`
+    : `#!/usr/bin/env bash\nexec "${nodePath}" "${steamWrapJsPath}" "$@"\n`;
+  fs.writeFileSync(wrapperPath, scriptBody, { mode: 0o755 });
+  try { fs.chmodSync(wrapperPath, 0o755); } catch {}
+  return { wrapperPath };
+}
+
+/**
+ * Injects GameFin Cloud Sync wrapper into Steam's localconfig.vdf LaunchOptions for given Steam AppIDs.
+ * Preserves any existing user launch options (e.g. mangohud, gamemoderun, PROTON_*).
+ */
+export function applySteamLaunchOptions(appEntries, wrapperPath) {
+  const configDirs = findSteamUserConfigDirs();
+  if (!configDirs.length) {
+    throw new Error('No se encontró la carpeta userdata de Steam en este equipo.');
+  }
+
+  let updatedApps = 0;
+  const updatedFiles = [];
+
+  for (const cfgDir of configDirs) {
+    const vdfPath = path.join(cfgDir, 'localconfig.vdf');
+    if (!fs.existsSync(vdfPath)) continue;
+
+    let text = fs.readFileSync(vdfPath, 'utf8');
+    let changed = false;
+
+    for (const { steamAppId, gameId } of appEntries) {
+      if (!steamAppId || !/^\d+$/.test(String(steamAppId))) continue;
+      const appIdStr = String(steamAppId);
+      const wrapPrefix = `${wrapperPath} ${gameId} --`;
+
+      // Locate `"<appId>"\n\t\t\t\t\t{` inside localconfig.vdf
+      const blockRegex = new RegExp(`("${appIdStr}"\\s*\\{)([\\s\\S]*?)(\\n\\t*\\})`, 'g');
+      let matched = false;
+      text = text.replace(blockRegex, (full, open, inner, close) => {
+        // Avoid matching tiny non-app blocks if another section shares the numeric key
+        if (matched) return full;
+        matched = true;
+
+        const loMatch = inner.match(/("LaunchOptions"\s+")([^"]*)(")/i);
+        if (loMatch) {
+          const existing = loMatch[2];
+          if (existing.includes('gamefin-steam-wrap')) {
+            // Update gameId / wrapper path if already present
+            const updatedVal = existing.replace(/[^"]*gamefin-steam-wrap\s+\S+\s+--/, wrapPrefix);
+            if (updatedVal !== existing) {
+              changed = true;
+              updatedApps += 1;
+              return open + inner.replace(loMatch[0], `${loMatch[1]}${updatedVal}${loMatch[3]}`) + close;
+            }
+            return full;
+          }
+          const combined = existing.includes('%command%')
+            ? `${wrapPrefix} ${existing}`
+            : existing.trim()
+            ? `${wrapPrefix} %command% ${existing.trim()}`
+            : `${wrapPrefix} %command%`;
+          changed = true;
+          updatedApps += 1;
+          return open + inner.replace(loMatch[0], `${loMatch[1]}${combined}${loMatch[3]}`) + close;
+        }
+
+        // Insert LaunchOptions right after opening brace
+        const indentMatch = inner.match(/\n(\t+)"/);
+        const indent = indentMatch ? indentMatch[1] : '\t\t\t\t\t\t';
+        changed = true;
+        updatedApps += 1;
+        return `${open}\n${indent}"LaunchOptions"\t\t"${wrapPrefix} %command%"${inner}${close}`;
+      });
+    }
+
+    if (changed) {
+      const bakPath = `${vdfPath}.gamefin.bak`;
+      if (!fs.existsSync(bakPath)) {
+        try { fs.copyFileSync(vdfPath, bakPath); } catch {}
+      }
+      fs.writeFileSync(vdfPath, text, 'utf8');
+      updatedFiles.push(vdfPath);
+    }
+  }
+
+  return {
+    ok: true,
+    updatedApps,
+    updatedFiles,
+    wrapperPath,
+    message:
+      updatedApps > 0
+        ? `✓ Parámetros de lanzamiento configurados en ${updatedApps} juego(s) de Steam. Cerrá y volvé a abrir Steam para aplicarlos.`
+        : 'ℹ El wrapper ~/.local/bin/gamefin-steam-wrap quedó instalado. Si un juego aún no aparece en localconfig.vdf, pegá el comando en Steam → Propiedades → Parámetros de lanzamiento.',
+  };
+}
+

@@ -4,6 +4,14 @@ set -euo pipefail
 HERE="$(dirname "$(readlink -f "${0}")")"
 NODE_BIN="$HERE/usr/bin/node"
 LAUNCHER_JS="$HERE/usr/share/gamefin/launcher/gamefin-launcher.mjs"
+STEAM_WRAP_JS="$HERE/usr/share/gamefin/client/steam-wrap.mjs"
+
+# Silent Steam Launch Options wrapper mode: `gamefin-steam-wrap <ID> -- %command%`
+if [ "${1:-}" = "--steam-wrap" ]; then
+  shift
+  exec "$NODE_BIN" "$STEAM_WRAP_JS" "$@"
+fi
+
 PORT="${GAMEFIN_LAUNCHER_PORT:-8099}"
 URL="http://127.0.0.1:${PORT}"
 
