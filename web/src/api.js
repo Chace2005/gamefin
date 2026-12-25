@@ -43,6 +43,8 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  testDrive: () => request('/api/drive/test', { method: 'POST' }),
+  syncAllDrive: () => request('/api/drive/sync-all', { method: 'POST' }),
 
   // Users & Profiles
   getUsers: () => request('/api/users'),

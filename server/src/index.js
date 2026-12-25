@@ -107,6 +107,60 @@ app.put('/api/settings', async (req) => {
   return serializeSettings();
 });
 
+app.post('/api/drive/test', async (_req, reply) => {
+  try {
+    const { testDriveConnection } = await import('./driveSync.js');
+    return await testDriveConnection();
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+
+app.post('/api/drive/sync-all', async (_req, reply) => {
+  const { getDriveConfig, uploadSaveToDrive } = await import('./driveSync.js');
+  const cfg = getDriveConfig();
+  if (!cfg.enabled || (!cfg.bridgeUrl && !cfg.oauthToken)) {
+    return reply.code(400).send({ error: 'Activá Google Drive y guardá la URL /exec primero.' });
+  }
+  const db = getDb();
+  const rows = db
+    .prepare(
+      `SELECT s.*, g.title AS game_title
+       FROM saves s JOIN games g ON g.id = s.game_id
+       ORDER BY s.created_at DESC LIMIT 200`
+    )
+    .all();
+  let synced = 0;
+  let skipped = 0;
+  const errors = [];
+  for (const s of rows) {
+    if (s.drive_file_id || !s.storage_path || !fs.existsSync(s.storage_path)) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      const up = await uploadSaveToDrive({
+        filePath: s.storage_path,
+        fileName: s.file_name,
+        gameTitle: s.game_title || `Juego_${s.game_id}`,
+        slotName: s.slot_name || 'Principal',
+        sha256: s.sha256 || '',
+      });
+      if (up?.drive_file_id) {
+        db.prepare('UPDATE saves SET drive_file_id = ?, drive_url = ? WHERE id = ?').run(
+          up.drive_file_id,
+          up.drive_url || '',
+          s.id
+        );
+        synced += 1;
+      }
+    } catch (err) {
+      errors.push(`${s.game_title || 'Save'}: ${err.message}`);
+    }
+  }
+  return { ok: true, synced, skipped, errors };
+});
+
 app.get('/api/devices/installs', async () => {
   try {
     const raw = getSetting('device_installs_json', '{}');

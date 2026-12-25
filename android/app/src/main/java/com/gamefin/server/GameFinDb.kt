@@ -603,6 +603,14 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun updateSaveDriveLink(saveId: Long, driveFileId: String, driveUrl: String) {
+        val cv = ContentValues().apply {
+            put("drive_file_id", driveFileId)
+            put("drive_url", driveUrl)
+        }
+        writableDatabase.update("saves", cv, "id = ?", arrayOf(saveId.toString()))
+    }
+
     fun deleteSave(saveId: Long): Int =
         writableDatabase.delete("saves", "id = ?", arrayOf(saveId.toString()))
 

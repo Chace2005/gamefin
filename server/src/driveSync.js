@@ -18,6 +18,34 @@ export function getDriveConfig() {
   };
 }
 
+export async function testDriveConnection() {
+  const cfg = getDriveConfig();
+  if (cfg.bridgeUrl) {
+    const url = new URL(cfg.bridgeUrl);
+    url.searchParams.set('action', 'ping');
+    if (cfg.bridgeSecret) url.searchParams.set('secret', cfg.bridgeSecret);
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const raw = await res.text();
+    if (raw.trimStart().startsWith('<')) {
+      throw new Error(
+        `Apps Script devolvió HTML (HTTP ${res.status}). Verificá que al implementar elegiste "Quién tiene acceso: Cualquier persona" y pegaste la URL /exec.`
+      );
+    }
+    const data = JSON.parse(raw || '{}');
+    if (!res.ok || data.error) throw new Error(data.error || `Drive Bridge HTTP ${res.status}`);
+    return { ok: true, mode: 'apps_script', message: `✓ Conexión exitosa con Google Apps Script (${data.service || 'GameFin Drive Bridge'}).` };
+  }
+  if (cfg.oauthToken) {
+    const res = await fetch('https://www.googleapis.com/drive/v3/about?fields=user', {
+      headers: { Authorization: `Bearer ${cfg.oauthToken}` },
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`OAuth Token rechazado (HTTP ${res.status}).`);
+    return { ok: true, mode: 'oauth', message: '✓ Conexión exitosa con Google Drive API v3.' };
+  }
+  throw new Error('Primero pegá la URL /exec de Apps Script y tocá Guardar configuración.');
+}
+
 export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotName, sha256 }) {
   const cfg = getDriveConfig();
   if (!cfg.enabled) return null;

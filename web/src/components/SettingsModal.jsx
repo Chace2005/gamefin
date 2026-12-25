@@ -30,6 +30,8 @@ export default function SettingsModal({ onClose, onSaved }) {
 
   // Status
   const [saving, setSaving] = useState(false);
+  const [testingDrive, setTestingDrive] = useState(false);
+  const [syncingDrive, setSyncingDrive] = useState(false);
   const [autoCovering, setAutoCovering] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
@@ -79,6 +81,35 @@ export default function SettingsModal({ onClose, onSaved }) {
       setError(err.message);
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function handleTestDrive() {
+    setTestingDrive(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.testDrive();
+      setNotice(res.message || '✓ Conexión con Google Drive exitosa.');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setTestingDrive(false);
+    }
+  }
+
+  async function handleSyncAllDrive() {
+    setSyncingDrive(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.syncAllDrive();
+      const errTxt = res.errors?.length ? ` • Errores: ${res.errors.join('; ')}` : '';
+      setNotice(`✓ Sincronización completa: ${res.synced || 0} partidas subidas a Drive (${res.skipped || 0} ya estaban o sin archivo local).${errTxt}`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSyncingDrive(false);
     }
   }
 
@@ -338,13 +369,31 @@ export default function SettingsModal({ onClose, onSaved }) {
                 />
               </details>
 
-              <button
-                type="submit"
-                disabled={saving}
-                className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition"
-              >
-                {saving ? 'Guardando...' : 'Guardar configuración de Google Drive'}
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition"
+                >
+                  {saving ? 'Guardando...' : 'Guardar configuración de Google Drive'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleTestDrive}
+                  disabled={testingDrive}
+                  className="px-4 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-jf-cyan text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {testingDrive ? 'Probando...' : '🔌 Probar conexión'}
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSyncAllDrive}
+                  disabled={syncingDrive}
+                  className="px-4 py-2 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {syncingDrive ? 'Subiendo partidas...' : '☁️ Subir partidas existentes ahora'}
+                </button>
+              </div>
             </form>
           )}
 

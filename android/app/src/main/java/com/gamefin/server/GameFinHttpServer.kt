@@ -154,6 +154,62 @@ class GameFinHttpServer(
                     call.respondJson(serializeSettings())
                 }
 
+                post("/api/drive/test") {
+                    try {
+                        val res = DriveSyncManager.testConnection(db)
+                        call.respondJson(res)
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error conectando con Google Drive"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/drive/sync-all") {
+                    val cfg = DriveSyncManager.getConfig(db)
+                    if (!cfg.enabled || (cfg.bridgeUrl.isBlank() && cfg.oauthToken.isBlank())) {
+                        call.respondJson(JSONObject().put("error", "Activá Google Drive y guardá la URL /exec primero."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val saves = db.listAllSaves(200, null)
+                    var synced = 0
+                    var skipped = 0
+                    val errors = JSONArray()
+                    for (i in 0 until saves.length()) {
+                        val s = saves.getJSONObject(i)
+                        if (s.optString("drive_file_id", "").isNotBlank()) {
+                            skipped++
+                            continue
+                        }
+                        val localPath = s.optString("storage_path", "")
+                        val file = File(localPath)
+                        if (localPath.isBlank() || !file.exists()) {
+                            skipped++
+                            continue
+                        }
+                        try {
+                            val uploaded = DriveSyncManager.uploadSave(
+                                db = db,
+                                file = file,
+                                fileName = s.optString("file_name", file.name),
+                                gameTitle = s.optString("game_title", "Juego_${s.optLong("game_id")}"),
+                                slotName = s.optString("slot_name", "Principal"),
+                                sha256 = s.optString("sha256", "")
+                            )
+                            if (uploaded != null && uploaded.first.isNotBlank()) {
+                                db.updateSaveDriveLink(s.getLong("id"), uploaded.first, uploaded.second)
+                                synced++
+                            }
+                        } catch (e: Exception) {
+                            errors.put("${s.optString("game_title", "Save")}: ${e.message}")
+                        }
+                    }
+                    call.respondJson(JSONObject().apply {
+                        put("ok", true)
+                        put("synced", synced)
+                        put("skipped", skipped)
+                        put("errors", errors)
+                    })
+                }
+
                 get("/api/devices/installs") {
                     val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
                     val devices = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
