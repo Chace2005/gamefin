@@ -1,9 +1,151 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { getDb } from '../db.js';
 import { scanAllLibraries, scanLibrary } from '../scanner.js';
 
+function detectFilesystemRoots() {
+  const roots = [];
+  const addRoot = (name, p, kind = 'disk') => {
+    try {
+      if (p && fs.existsSync(p) && fs.statSync(p).isDirectory()) {
+        let readable = true;
+        try {
+          fs.readdirSync(p);
+        } catch {
+          readable = false;
+        }
+        if (!roots.some((r) => r.path === p)) {
+          roots.push({ name, path: p, kind, readable });
+        }
+      }
+    } catch {
+      // ignore inaccessible root
+    }
+  };
+
+  if (process.platform === 'win32') {
+    for (let code = 67; code <= 90; code += 1) {
+      const letter = String.fromCharCode(code);
+      addRoot(`Disco (${letter}:)`, `${letter}:\\`, letter === 'C' ? 'internal' : 'usb');
+    }
+    addRoot('Carpeta de Usuario', os.homedir(), 'home');
+    return roots;
+  }
+
+  // Android / Linux USB & SD mounts
+  if (fs.existsSync('/storage')) {
+    try {
+      for (const ent of fs.readdirSync('/storage', { withFileTypes: true })) {
+        if (!ent.isDirectory() || ent.name === 'self' || ent.name === 'emulated') continue;
+        addRoot(`Disco USB / SD (${ent.name})`, path.join('/storage', ent.name), 'usb');
+      }
+    } catch {}
+    addRoot('Almacenamiento Interno', '/storage/emulated/0', 'internal');
+  }
+
+  for (const mountParent of ['/media', '/mnt', '/run/media']) {
+    if (!fs.existsSync(mountParent)) continue;
+    try {
+      for (const ent of fs.readdirSync(mountParent, { withFileTypes: true })) {
+        if (!ent.isDirectory()) continue;
+        const sub = path.join(mountParent, ent.name);
+        addRoot(`Volumen (${ent.name})`, sub, 'usb');
+        try {
+          for (const inner of fs.readdirSync(sub, { withFileTypes: true })) {
+            if (inner.isDirectory()) {
+              addRoot(`Volumen (${inner.name})`, path.join(sub, inner.name), 'usb');
+            }
+          }
+        } catch {}
+      }
+    } catch {}
+  }
+
+  addRoot('Carpeta Principal (Home)', os.homedir(), 'home');
+  addRoot('Raíz del Sistema (/)', '/', 'root');
+  return roots;
+}
+
 export default async function librariesRoutes(app) {
+  app.get('/api/fs/browse', async (req, reply) => {
+    const roots = detectFilesystemRoots();
+    const rawPath = String(req.query?.path || '').trim();
+    if (!rawPath) {
+      return {
+        roots,
+        current_path: '',
+        parent_path: '',
+        entries: roots.map((r) => ({
+          name: r.name,
+          path: r.path,
+          readable: r.readable,
+          kind: r.kind,
+          item_count: null,
+        })),
+      };
+    }
+
+    const resolved = path.resolve(rawPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      return reply.code(404).send({ error: `La carpeta no existe: ${resolved}` });
+    }
+
+    let dirents;
+    try {
+      dirents = fs.readdirSync(resolved, { withFileTypes: true });
+    } catch (err) {
+      return reply.code(403).send({
+        error: `Sin permiso para abrir "${resolved}". En Android concedé "Acceso a todos los archivos" en GameFin Server.`,
+      });
+    }
+
+    const entries = [];
+    for (const ent of dirents) {
+      if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+      const full = path.join(resolved, ent.name);
+      let readable = true;
+      let itemCount = 0;
+      try {
+        const sub = fs.readdirSync(full);
+        itemCount = sub.filter((n) => !n.startsWith('.')).length;
+      } catch {
+        readable = false;
+      }
+      entries.push({ name: ent.name, path: full, readable, item_count: itemCount });
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' }));
+
+    const parsed = path.parse(resolved);
+    const isDriveRoot = resolved === parsed.root || roots.some((r) => r.path === resolved && r.kind === 'usb');
+    const parentPath = isDriveRoot ? '' : path.dirname(resolved);
+
+    return {
+      roots,
+      current_path: resolved,
+      parent_path: parentPath === resolved ? '' : parentPath,
+      entries,
+    };
+  });
+
+  app.post('/api/fs/mkdir', async (req, reply) => {
+    const parentPath = String(req.body?.parent_path || '').trim();
+    const folderName = String(req.body?.name || '').trim();
+    if (!parentPath || !folderName) {
+      return reply.code(400).send({ error: 'Indicá la carpeta base y el nombre de la nueva carpeta.' });
+    }
+    if (/[/\\]|\.\./.test(folderName)) {
+      return reply.code(400).send({ error: 'Nombre de carpeta inválido.' });
+    }
+    const target = path.join(path.resolve(parentPath), folderName);
+    try {
+      fs.mkdirSync(target, { recursive: true });
+      return reply.code(201).send({ ok: true, name: folderName, path: target });
+    } catch (err) {
+      return reply.code(400).send({ error: `No se pudo crear la carpeta: ${err.message}` });
+    }
+  });
+
   app.get('/api/libraries', async () => {
     const db = getDb();
     const libraries = db

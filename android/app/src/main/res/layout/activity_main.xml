@@ -181,6 +181,15 @@
                 android:textColor="#34D399"
                 android:textIsSelectable="true"
                 android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnPickLibraryFolder"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="#0284C7"
+                android:text="📂 Seleccionar carpeta de juegos"
+                android:textColor="#FFFFFF" />
         </LinearLayout>
 
         <!-- GitHub Auto-Updater Card -->
@@ -205,7 +214,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"
-                android:text="Versión instalada: v0.8.0"
+                android:text="Versión instalada: v0.8.1"
                 android:textColor="#94A3B8"
                 android:textSize="13sp" />
 

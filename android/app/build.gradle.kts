@@ -11,12 +11,25 @@ android {
         applicationId = "com.gamefin.server"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "0.8.0"
+        versionCode = 10
+        versionName = "0.8.1"
+    }
+
+    signingConfigs {
+        create("gamefin") {
+            storeFile = file("gamefin-signing.jks")
+            storePassword = System.getenv("GAMEFIN_KEYSTORE_PASS") ?: "gamefin2026"
+            keyAlias = System.getenv("GAMEFIN_KEY_ALIAS") ?: "gamefin"
+            keyPassword = System.getenv("GAMEFIN_KEY_PASS") ?: "gamefin2026"
+        }
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("gamefin")
+        }
         release {
+            signingConfig = signingConfigs.getByName("gamefin")
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

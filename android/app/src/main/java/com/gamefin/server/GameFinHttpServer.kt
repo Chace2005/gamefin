@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.Build
+import android.os.Environment
 import android.os.StatFs
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
@@ -437,6 +438,22 @@ class GameFinHttpServer(
                     val uploadId = call.parameters["uploadId"] ?: ""
                     activeUploads.remove(uploadId)?.tempFile?.delete()
                     call.respondJson(JSONObject().put("ok", true))
+                }
+
+                // Filesystem browser for selecting USB / internal game folders
+                get("/api/fs/browse") {
+                    val rawPath = call.request.queryParameters["path"] ?: ""
+                    val (code, payload) = StorageHelper.browseJson(appContext, rawPath)
+                    call.respondJson(payload, HttpStatusCode.fromValue(code))
+                }
+
+                post("/api/fs/mkdir") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val (code, payload) = StorageHelper.mkdirJson(
+                        body.optString("parent_path", ""),
+                        body.optString("name", "")
+                    )
+                    call.respondJson(payload, HttpStatusCode.fromValue(code))
                 }
 
                 // Libraries

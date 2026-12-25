@@ -60,7 +60,15 @@ export const api = {
     }),
   deleteUser: (id) => request(`/api/users/${id}`, { method: 'DELETE' }),
 
-  // Libraries
+  // Libraries & Filesystem Browser
+  browseFs: (dirPath = '') =>
+    request(`/api/fs/browse${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
+  mkdirFs: (parent_path, name) =>
+    request('/api/fs/mkdir', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ parent_path, name }),
+    }),
   getLibraries: () => request('/api/libraries'),
   createLibrary: (body) =>
     request('/api/libraries', {
