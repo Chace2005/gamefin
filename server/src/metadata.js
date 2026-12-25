@@ -1,6 +1,6 @@
 import { getSetting } from './db.js';
 
-export const APP_VERSION = '0.8.3';
+export const APP_VERSION = '0.8.4';
 export const GITHUB_REPO = 'Chace2005/gamefin';
 
 /**
@@ -94,6 +94,81 @@ export async function searchRawgMetadata(query) {
     genres: (item.genres || []).map((g) => g.name).join(', '),
     description: '',
   }));
+}
+
+export async function searchSteamGridDbMetadata(query) {
+  const apiKey = (process.env.STEAMGRIDDB_API_KEY || getSetting('steamgriddb_api_key', '')).trim();
+  if (!apiKey) {
+    throw new Error(
+      'No hay clave de API de SteamGridDB configurada. Pegá tu clave en Ajustes → SteamGridDB API Key.'
+    );
+  }
+  const headers = { Authorization: `Bearer ${apiKey}` };
+  const searchRes = await fetch(
+    `https://www.steamgriddb.com/api/v2/search/autocomplete/${encodeURIComponent(query)}`,
+    { headers, signal: AbortSignal.timeout(10000) }
+  );
+  if (searchRes.status === 401 || searchRes.status === 403) {
+    throw new Error('Clave de API de SteamGridDB inválida o rechazada (HTTP ' + searchRes.status + ').');
+  }
+  if (!searchRes.ok) {
+    throw new Error(`SteamGridDB devolvió HTTP ${searchRes.status}`);
+  }
+  const searchJson = await searchRes.json();
+  const items = (searchJson.data || []).slice(0, 6);
+
+  const results = await Promise.all(
+    items.map(async (g) => {
+      let coverUrl = '';
+      let backdropUrl = '';
+      try {
+        const [gridRes, heroRes] = await Promise.all([
+          fetch(`https://www.steamgriddb.com/api/v2/grids/game/${g.id}?dimensions=600x900&limit=1`, {
+            headers,
+            signal: AbortSignal.timeout(6000),
+          }),
+          fetch(`https://www.steamgriddb.com/api/v2/heroes/game/${g.id}?limit=1`, {
+            headers,
+            signal: AbortSignal.timeout(6000),
+          }),
+        ]);
+        if (gridRes.ok) {
+          const gj = await gridRes.json();
+          coverUrl = gj.data?.[0]?.url || '';
+        }
+        if (!coverUrl) {
+          const fallbackGrid = await fetch(`https://www.steamgriddb.com/api/v2/grids/game/${g.id}?limit=1`, {
+            headers,
+            signal: AbortSignal.timeout(5000),
+          });
+          if (fallbackGrid.ok) {
+            const fgj = await fallbackGrid.json();
+            coverUrl = fgj.data?.[0]?.url || '';
+          }
+        }
+        if (heroRes.ok) {
+          const hj = await heroRes.json();
+          backdropUrl = hj.data?.[0]?.url || '';
+        }
+      } catch {
+        // ignore individual artwork errors
+      }
+      const releaseYear = g.release_date ? new Date(Number(g.release_date) * 1000).getUTCFullYear() : null;
+      return {
+        source: 'steamgriddb',
+        steamgriddb_id: g.id,
+        title: g.name,
+        release_year: Number.isFinite(releaseYear) && releaseYear > 1970 ? releaseYear : null,
+        cover_url: coverUrl,
+        backdrop_url: backdropUrl,
+        header_url: coverUrl || backdropUrl,
+        genres: Array.isArray(g.types) && g.types.length ? g.types.join(', ') : 'SteamGridDB',
+        description: '',
+      };
+    })
+  );
+
+  return results;
 }
 
 export async function checkGithubUpdate() {

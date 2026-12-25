@@ -73,6 +73,7 @@ jobs:
 
       - name: Install client dependencies and build Bazzite/Linux AppImage
         run: |
+          sudo apt-get update && sudo apt-get install -y zsync
           npm --prefix client ci --omit=dev
           chmod +x appimage/AppRun scripts/build-appimage.sh
           bash scripts/build-appimage.sh
@@ -81,13 +82,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: GameFin-Duo-AppImage-Bazzite
-          path: dist-appimage/GameFin-Duo-x86_64.AppImage
+          path: |
+            dist-appimage/GameFin-Duo-x86_64.AppImage
+            dist-appimage/GameFin-Duo-x86_64.AppImage.zsync
 
       - name: Publish AppImage to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist-appimage/GameFin-Duo-x86_64.AppImage
+          files: |
+            dist-appimage/GameFin-Duo-x86_64.AppImage
+            dist-appimage/GameFin-Duo-x86_64.AppImage.zsync
           generate_release_notes: true
 
   build-windows:

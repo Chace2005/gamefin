@@ -48,6 +48,7 @@ function serializeSettings() {
     github_repo: getSetting('github_repo', GITHUB_REPO),
     has_steam_key: Boolean(process.env.STEAM_API_KEY || getSetting('steam_api_key', '')),
     has_rawg_key: Boolean(process.env.RAWG_API_KEY || getSetting('rawg_api_key', '')),
+    has_steamgriddb_key: Boolean(process.env.STEAMGRIDDB_API_KEY || getSetting('steamgriddb_api_key', '')),
     drive_enabled: drive.enabled,
     drive_prefer_restore: drive.preferDrive,
     drive_bridge_url: drive.bridgeUrl,
@@ -81,6 +82,9 @@ app.put('/api/settings', async (req) => {
   }
   if (typeof body.rawg_api_key === 'string') {
     setSetting('rawg_api_key', body.rawg_api_key.trim());
+  }
+  if (typeof body.steamgriddb_api_key === 'string') {
+    setSetting('steamgriddb_api_key', body.steamgriddb_api_key.trim());
   }
   if (typeof body.drive_enabled === 'boolean') {
     setSetting('drive_enabled', body.drive_enabled ? '1' : '0');

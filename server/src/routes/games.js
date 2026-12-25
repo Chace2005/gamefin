@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { COVERS_DIR } from '../config.js';
 import { getDb } from '../db.js';
-import { searchRawgMetadata, searchSteamMetadata } from '../metadata.js';
+import { searchRawgMetadata, searchSteamGridDbMetadata, searchSteamMetadata } from '../metadata.js';
 import { detectSavePathsForGame } from '../savePaths.js';
 import { sanitizeFileName } from '../utils/files.js';
 import { getActiveUserId } from './users.js';
@@ -322,14 +322,18 @@ export default async function gamesRoutes(app) {
     }
     try {
       const results =
-        provider === 'rawg' ? await searchRawgMetadata(q) : await searchSteamMetadata(q);
+        provider === 'steamgriddb'
+          ? await searchSteamGridDbMetadata(q)
+          : provider === 'rawg'
+          ? await searchRawgMetadata(q)
+          : await searchSteamMetadata(q);
       return { provider, results };
     } catch (err) {
       return reply.code(400).send({ error: err.message });
     }
   });
 
-  // Batch fetch Steam covers & metadata for games missing a cover
+  // Batch fetch covers & metadata (SteamGridDB if configured, fallback Steam) for games missing a cover
   app.post('/api/games/auto-covers', async () => {
     const db = getDb();
     const games = db
@@ -342,8 +346,17 @@ export default async function gamesRoutes(app) {
     const errors = [];
     for (const g of games) {
       try {
-        const hits = await searchSteamMetadata(g.title);
-        const top = hits[0];
+        let top = null;
+        try {
+          const sgHits = await searchSteamGridDbMetadata(g.title);
+          if (sgHits[0]?.cover_url) top = sgHits[0];
+        } catch {
+          // SteamGridDB not configured or unavailable; fallback to Steam
+        }
+        if (!top) {
+          const hits = await searchSteamMetadata(g.title);
+          top = hits[0] || null;
+        }
         if (top && top.cover_url) {
           db.prepare(
             `UPDATE games

@@ -128,6 +128,9 @@ class GameFinHttpServer(
                     if (body.has("rawg_api_key")) {
                         db.setSetting("rawg_api_key", body.optString("rawg_api_key", "").trim())
                     }
+                    if (body.has("steamgriddb_api_key")) {
+                        db.setSetting("steamgriddb_api_key", body.optString("steamgriddb_api_key", "").trim())
+                    }
                     if (body.has("drive_enabled")) {
                         db.setSetting("drive_enabled", if (body.optBoolean("drive_enabled", false)) "1" else "0")
                     }
@@ -642,7 +645,11 @@ class GameFinHttpServer(
                         return@get
                     }
                     try {
-                        val out = if (provider == "rawg") searchRawg(q) else searchSteam(q)
+                        val out = when (provider) {
+                            "steamgriddb" -> searchSteamGridDb(q)
+                            "rawg" -> searchRawg(q)
+                            else -> searchSteam(q)
+                        }
                         call.respondJson(JSONObject().apply {
                             put("provider", provider)
                             put("results", out)
@@ -657,15 +664,28 @@ class GameFinHttpServer(
                     var checked = 0
                     var updated = 0
                     val errors = JSONArray()
+                    val hasSgdb = db.getSetting("steamgriddb_api_key", "").isNotBlank()
                     for (i in 0 until games.length()) {
                         val g = games.getJSONObject(i)
                         if (g.optBoolean("is_missing", false)) continue
                         if (g.optString("cover_url", "").isNotBlank()) continue
                         checked++
                         try {
-                            val hits = searchSteam(g.getString("title"))
-                            if (hits.length() > 0) {
-                                val top = hits.getJSONObject(0)
+                            var top: JSONObject? = null
+                            if (hasSgdb) {
+                                try {
+                                    val sgHits = searchSteamGridDb(g.getString("title"))
+                                    if (sgHits.length() > 0 && sgHits.getJSONObject(0).optString("cover_url", "").isNotBlank()) {
+                                        top = sgHits.getJSONObject(0)
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            }
+                            if (top == null) {
+                                val hits = searchSteam(g.getString("title"))
+                                if (hits.length() > 0) top = hits.getJSONObject(0)
+                            }
+                            if (top != null && top.optString("cover_url", "").isNotBlank()) {
                                 val patch = JSONObject().apply {
                                     put("cover_url", top.optString("cover_url", ""))
                                     put("backdrop_url", top.optString("backdrop_url", ""))
@@ -1194,6 +1214,7 @@ class GameFinHttpServer(
             put("github_repo", db.getSetting("github_repo", GitHubUpdater.DEFAULT_REPO))
             put("has_steam_key", db.getSetting("steam_api_key", "").isNotBlank())
             put("has_rawg_key", db.getSetting("rawg_api_key", "").isNotBlank())
+            put("has_steamgriddb_key", db.getSetting("steamgriddb_api_key", "").isNotBlank())
             put("drive_enabled", drive.enabled)
             put("drive_prefer_restore", drive.preferRestore)
             put("drive_bridge_url", drive.bridgeUrl)
@@ -1257,6 +1278,73 @@ class GameFinHttpServer(
                 put("cover_url", item.optString("background_image", ""))
                 put("backdrop_url", item.optString("background_image", ""))
                 put("genres", genres)
+                put("description", "")
+            })
+        }
+        return out
+    }
+
+    private fun sgdbGet(urlStr: String, apiKey: String): JSONObject? {
+        val conn = URL(urlStr).openConnection() as HttpURLConnection
+        conn.connectTimeout = 8000
+        conn.readTimeout = 8000
+        conn.setRequestProperty("Authorization", "Bearer $apiKey")
+        conn.setRequestProperty("User-Agent", "GameFin-Server")
+        val code = conn.responseCode
+        if (code == 401 || code == 403) {
+            throw IllegalStateException("Clave de SteamGridDB inválida o rechazada (HTTP $code).")
+        }
+        if (code !in 200..299) return null
+        val raw = conn.inputStream.bufferedReader().use { it.readText() }
+        return JSONObject(raw)
+    }
+
+    private fun searchSteamGridDb(query: String): JSONArray {
+        val apiKey = db.getSetting("steamgriddb_api_key", "").trim()
+        if (apiKey.isEmpty()) {
+            throw IllegalStateException("Configurá tu clave de SteamGridDB en Ajustes → SteamGridDB API Key.")
+        }
+        val encQ = URLEncoder.encode(query, "UTF-8").replace("+", "%20")
+        val searchObj = sgdbGet("https://www.steamgriddb.com/api/v2/search/autocomplete/$encQ", apiKey)
+            ?: return JSONArray()
+        val items = searchObj.optJSONArray("data") ?: JSONArray()
+        val out = JSONArray()
+        val limit = minOf(items.length(), 6)
+        for (i in 0 until limit) {
+            val g = items.getJSONObject(i)
+            val gid = g.optLong("id")
+            var coverUrl = ""
+            var backdropUrl = ""
+            try {
+                val gObj = sgdbGet("https://www.steamgriddb.com/api/v2/grids/game/$gid?dimensions=600x900&limit=1", apiKey)
+                coverUrl = gObj?.optJSONArray("data")?.optJSONObject(0)?.optString("url", "") ?: ""
+                if (coverUrl.isEmpty()) {
+                    val fgObj = sgdbGet("https://www.steamgriddb.com/api/v2/grids/game/$gid?limit=1", apiKey)
+                    coverUrl = fgObj?.optJSONArray("data")?.optJSONObject(0)?.optString("url", "") ?: ""
+                }
+                val hObj = sgdbGet("https://www.steamgriddb.com/api/v2/heroes/game/$gid?limit=1", apiKey)
+                backdropUrl = hObj?.optJSONArray("data")?.optJSONObject(0)?.optString("url", "") ?: ""
+            } catch (_: Exception) {
+            }
+            val relSec = g.optLong("release_date", 0L)
+            val year = if (relSec > 0L) {
+                java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                    timeInMillis = relSec * 1000L
+                }.get(java.util.Calendar.YEAR)
+            } else null
+            val typesArr = g.optJSONArray("types")
+            val typesStr = if (typesArr != null && typesArr.length() > 0) {
+                (0 until typesArr.length()).joinToString(", ") { typesArr.optString(it, "") }
+            } else "SteamGridDB"
+            out.put(JSONObject().apply {
+                put("source", "steamgriddb")
+                put("steamgriddb_id", gid)
+                put("title", g.optString("name"))
+                put("release_year", year ?: JSONObject.NULL)
+                put("cover_url", coverUrl)
+                put("backdrop_url", backdropUrl)
+                put("header_url", coverUrl.ifBlank { backdropUrl })
+                put("genres", typesStr)
                 put("description", "")
             })
         }

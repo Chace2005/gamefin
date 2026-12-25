@@ -17,6 +17,7 @@ export default function SettingsModal({ onClose, onSaved }) {
   const [settings, setSettings] = useState(null);
   const [serverName, setServerName] = useState('GameFin');
   const [steamKey, setSteamKey] = useState('');
+  const [steamGridKey, setSteamGridKey] = useState('');
   const [rawgKey, setRawgKey] = useState('');
 
   // Google Drive settings
@@ -60,6 +61,7 @@ export default function SettingsModal({ onClose, onSaved }) {
         drive_folder_id: driveFolderId,
       };
       if (steamKey.trim()) payload.steam_api_key = steamKey.trim();
+      if (steamGridKey.trim()) payload.steamgriddb_api_key = steamGridKey.trim();
       if (rawgKey.trim()) payload.rawg_api_key = rawgKey.trim();
       if (driveBridgeSecret.trim()) payload.drive_bridge_secret = driveBridgeSecret.trim();
       if (driveOauthToken.trim()) payload.drive_oauth_token = driveOauthToken.trim();
@@ -67,6 +69,7 @@ export default function SettingsModal({ onClose, onSaved }) {
       const res = await api.updateSettings(payload);
       setSettings(res);
       setSteamKey('');
+      setSteamGridKey('');
       setRawgKey('');
       setDriveBridgeSecret('');
       setDriveOauthToken('');
@@ -215,9 +218,26 @@ export default function SettingsModal({ onClose, onSaved }) {
                 >
                   <Sparkles className="w-3.5 h-3.5" />
                   {autoCovering
-                    ? 'Buscando carátulas en Steam...'
-                    : 'Descargar carátulas de Steam para juegos sin portada'}
+                    ? 'Buscando carátulas (SteamGridDB / Steam)...'
+                    : 'Descargar carátulas (SteamGridDB / Steam) para juegos sin portada'}
                 </button>
+              </div>
+
+              <div className="p-4 rounded-xl bg-emerald-500/10 border border-emerald-500/30 space-y-2">
+                <label className="block text-xs font-semibold text-emerald-300">
+                  SteamGridDB API Key (recomendado — carátulas HD 600×900 y fondos para PC, Switch, PS, Retro)
+                </label>
+                <input
+                  type="password"
+                  value={steamGridKey}
+                  onChange={(e) => setSteamGridKey(e.target.value)}
+                  placeholder={
+                    settings?.has_steamgriddb_key
+                      ? '•••••••••••• (SteamGridDB Key guardada, escribí para reemplazar)'
+                      : 'Pegá tu clave de steamgriddb.com/profile/preferences/api'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
               </div>
 
               <div>

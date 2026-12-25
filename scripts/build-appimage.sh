@@ -36,8 +36,12 @@ if [ ! -f "$TOOL" ]; then
   chmod +x "$TOOL"
 fi
 
-echo "5. Building AppImage..."
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" "$APPDIR" "$OUT_APPIMAGE"
+echo "5. Building AppImage (with Gear Lever / AppImageUpdate zsync metadata)..."
+UPDATE_INFO="gh-releases-zsync|Chace2005|gamefin|latest|GameFin-Duo-*x86_64.AppImage.zsync"
+(
+  cd "$BUILD_DIR"
+  ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" -u "$UPDATE_INFO" "$APPDIR" "$OUT_APPIMAGE"
+)
 chmod +x "$OUT_APPIMAGE"
-ls -lh "$OUT_APPIMAGE"
+ls -lh "$OUT_APPIMAGE" "${OUT_APPIMAGE}.zsync" 2>/dev/null || ls -lh "$OUT_APPIMAGE"
 echo "✓ Built: $OUT_APPIMAGE"

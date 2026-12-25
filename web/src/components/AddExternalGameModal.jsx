@@ -238,6 +238,15 @@ export default function AddExternalGameModal({ onClose, onCreated }) {
               <div className="flex items-center gap-1 bg-jf-bg p-0.5 rounded-lg border border-jf-border text-xs">
                 <button
                   type="button"
+                  onClick={() => setSearchSource('steamgriddb')}
+                  className={`px-2.5 py-1 rounded-md transition ${
+                    searchSource === 'steamgriddb' ? 'bg-emerald-500/30 text-white font-semibold' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  SteamGridDB
+                </button>
+                <button
+                  type="button"
                   onClick={() => setSearchSource('steam')}
                   className={`px-2.5 py-1 rounded-md transition ${
                     searchSource === 'steam' ? 'bg-jf-cyan/25 text-white font-semibold' : 'text-slate-400 hover:text-white'
@@ -252,7 +261,7 @@ export default function AddExternalGameModal({ onClose, onCreated }) {
                     searchSource === 'rawg' ? 'bg-jf-purple/30 text-white font-semibold' : 'text-slate-400 hover:text-white'
                   }`}
                 >
-                  RAWG (Consolas)
+                  RAWG
                 </button>
               </div>
             </div>

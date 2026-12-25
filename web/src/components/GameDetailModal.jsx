@@ -702,10 +702,10 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
               {/* EDIT METADATA TAB */}
               {tab === 'edit' && (
                 <div className="space-y-5">
-                  {/* Steam / RAWG lookup */}
+                  {/* SteamGridDB / Steam / RAWG lookup */}
                   <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
                     <h3 className="text-sm font-semibold text-white">
-                      Descargar carátula y metadatos (Steam / RAWG)
+                      Descargar carátula y metadatos (SteamGridDB / Steam / RAWG)
                     </h3>
                     <div className="flex flex-wrap gap-2">
                       <select
@@ -713,7 +713,8 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                         onChange={(e) => setMetadataProvider(e.target.value)}
                         className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
                       >
-                        <option value="steam">Steam (Carátulas HD)</option>
+                        <option value="steamgriddb">SteamGridDB (Carátulas HD)</option>
+                        <option value="steam">Steam (Tienda)</option>
                         <option value="rawg">RAWG</option>
                       </select>
                       <input
