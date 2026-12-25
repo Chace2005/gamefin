@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.4';
+const LAUNCHER_VERSION = '0.10.5';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1574,6 +1574,30 @@ const HTML_UI = `<!doctype html>
     </div>
   </div>
 
+  <!-- Built-in Cross-Platform Folder Browser Modal (Zero hangs on Windows & Bazzite Gaming Mode) -->
+  <div id="folderBrowserModal" class="modal-backdrop" style="z-index:120" onclick="if(event.target===this)closeFolderBrowser(true)">
+    <div class="modal" style="width:min(680px,95vw)">
+      <div class="modal-header">
+        <h2 id="fbTitle">📂 Elegir carpeta</h2>
+        <button class="action-btn sec" onclick="closeFolderBrowser(true)">Cancelar</button>
+      </div>
+      <div class="modal-body" style="gap:10px">
+        <div id="fbRootsRow" class="field-row" style="flex-wrap:wrap"></div>
+        <div class="field-row">
+          <button class="action-btn sec" onclick="fbGoUp()" title="Subir un nivel">⬆ Subir</button>
+          <input id="fbCurrentPath" type="text" placeholder="Ruta actual..." onkeydown="if(event.key==='Enter'){event.preventDefault();fbNavigate(this.value);}" />
+          <button class="action-btn sec" onclick="fbNavigate(document.getElementById('fbCurrentPath').value)">Ir</button>
+        </div>
+        <div id="fbList" style="display:flex;flex-direction:column;gap:4px;max-height:44vh;overflow:auto;padding:4px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)"></div>
+        <div id="fbMsg" style="font-size:12px;color:var(--hyb-muted)"></div>
+        <div class="field-row" style="justify-content:flex-end">
+          <button class="action-btn sec" onclick="closeFolderBrowser(true)">Cancelar</button>
+          <button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="confirmFolderBrowser()">✓ Seleccionar esta carpeta</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     let state = {
       server: '',
@@ -1762,28 +1786,86 @@ const HTML_UI = `<!doctype html>
       pollTask();
     }
 
+    let _fbResolve = null;
+    let _fbCurrent = '';
+    let _fbParent = '';
+
+    function openFolderBrowserModal(initialDir = '', title = '📂 Elegir carpeta') {
+      return new Promise((resolve) => {
+        _fbResolve = resolve;
+        const tEl = document.getElementById('fbTitle');
+        if (tEl) tEl.textContent = title;
+        document.getElementById('folderBrowserModal').classList.add('open');
+        fbNavigate(initialDir || state.installDir || '');
+      });
+    }
+
+    function closeFolderBrowser(cancelled = true) {
+      document.getElementById('folderBrowserModal').classList.remove('open');
+      if (_fbResolve) {
+        const fn = _fbResolve;
+        _fbResolve = null;
+        fn(cancelled ? { cancelled: true } : { ok: true, path: _fbCurrent });
+      }
+    }
+
+    function confirmFolderBrowser() {
+      const inp = document.getElementById('fbCurrentPath');
+      const chosen = (inp && inp.value.trim()) || _fbCurrent;
+      if (!chosen) return;
+      _fbCurrent = chosen.replace(/^["']+|["']+$/g, '');
+      closeFolderBrowser(false);
+    }
+
+    function fbGoUp() {
+      if (_fbParent) fbNavigate(_fbParent);
+    }
+
+    async function fbNavigate(targetDir) {
+      const listEl = document.getElementById('fbList');
+      const rootsEl = document.getElementById('fbRootsRow');
+      const msgEl = document.getElementById('fbMsg');
+      const inp = document.getElementById('fbCurrentPath');
+      if (msgEl) msgEl.textContent = 'Cargando carpetas...';
+      try {
+        const clean = String(targetDir || '').trim().replace(/^["']+|["']+$/g, '');
+        const res = await api('/launcher/api/browse-fs?dir=' + encodeURIComponent(clean));
+        if (res.error) {
+          if (msgEl) msgEl.textContent = '✖ ' + res.error;
+          return;
+        }
+        _fbCurrent = res.current || '';
+        _fbParent = res.parent || '';
+        if (inp) inp.value = _fbCurrent;
+        if (rootsEl && Array.isArray(res.roots)) {
+          window._fbRoots = res.roots;
+          rootsEl.innerHTML = res.roots.map((r, i) =>
+            '<button class="tb-pill" onclick="fbNavigate(window._fbRoots[' + i + '].path)">' + escHtml(r.label) + '</button>'
+          ).join('');
+        }
+        const dirs = res.dirs || [];
+        window._fbDirs = dirs;
+        if (!dirs.length) {
+          listEl.innerHTML = '<div style="padding:14px;color:var(--hyb-muted);font-size:13px">Sin subcarpetas acá. Tocá "✓ Seleccionar esta carpeta" para usarla.</div>';
+        } else {
+          listEl.innerHTML = dirs.map((d, i) =>
+            '<button type="button" onclick="fbNavigate(window._fbDirs[' + i + '].path)" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;background:transparent;border:1px solid transparent;color:var(--hyb-fg);cursor:pointer;text-align:left;font-size:14px;width:100%" onmouseover="this.style.background=\\'rgba(255,255,255,0.08)\\'" onmouseout="this.style.background=\\'transparent\\'">📁 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(d.name) + '</span></button>'
+          ).join('');
+        }
+        if (msgEl) msgEl.textContent = dirs.length + ' carpeta(s) en ' + _fbCurrent;
+      } catch (err) {
+        if (msgEl) msgEl.textContent = '✖ ' + err.message;
+      }
+    }
+
     async function pickFolderInto(inputId, msgId) {
       const inp = document.getElementById(inputId);
       const msg = msgId ? document.getElementById(msgId) : null;
-      if (msg) msg.textContent = '📂 Abriendo selector de carpetas...';
-      try {
-        const res = await api('/launcher/api/pick-folder', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ initialDir: inp ? inp.value.trim() : (state.installDir || '') }),
-        });
-        if (res.path && inp) {
-          inp.value = res.path;
-          if (msg) msg.textContent = '✓ Carpeta seleccionada: ' + res.path;
-          return res.path;
-        }
-        if (res.cancelled) {
-          if (msg) msg.textContent = '';
-          return '';
-        }
-        if (msg) msg.textContent = res.error ? ('⚠ ' + res.error) : 'No se pudo abrir el selector. Escribí o pegá la ruta manualmente.';
-      } catch (err) {
-        if (msg) msg.textContent = '⚠ ' + err.message;
+      const picked = await openFolderBrowserModal(inp ? inp.value.trim() : (state.installDir || ''), '📂 Elegir carpeta');
+      if (picked.path && inp) {
+        inp.value = picked.path;
+        if (msg) msg.textContent = '✓ Carpeta seleccionada: ' + picked.path;
+        return picked.path;
       }
       return '';
     }
@@ -2599,7 +2681,22 @@ const HTML_UI = `<!doctype html>
       renderDownloadBanner();
       renderCarousel();
       if (res.task.status === 'running') setTimeout(pollTask, 650);
-      else if (res.task.status === 'done') await loadGames();
+      else if (res.task.status === 'done') {
+        if (res.task.type === 'self-update') {
+          document.getElementById('taskStatus').textContent = '🔄 Reiniciando GameFin Duo con la nueva versión...';
+          const waitForRestart = async (tries = 0) => {
+            if (tries > 25) { window.location.reload(); return; }
+            try {
+              const stRes = await fetch('/launcher/api/state', { cache: 'no-store' });
+              if (stRes.ok && tries >= 3) { window.location.reload(); return; }
+            } catch {}
+            setTimeout(() => waitForRestart(tries + 1), 1000);
+          };
+          setTimeout(() => waitForRestart(0), 2500);
+          return;
+        }
+        await loadGames();
+      }
     }
 
     // Right-click / Options & SteamGridDB Cover Editor
@@ -2681,17 +2778,12 @@ const HTML_UI = `<!doctype html>
     async function packInstalledGameZip() {
       if (!optionGameId) return;
       const msg = document.getElementById('optMoveMsg');
-      if (msg) msg.textContent = '📂 Elegí dónde guardar el archivo .zip portable...';
-      const picked = await api('/launcher/api/pick-folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initialDir: state.installDir || '' }),
-      });
-      if (picked.cancelled) {
+      const picked = await openFolderBrowserModal(state.installDir || '', '📂 Elegí dónde guardar el .zip portable');
+      if (picked.cancelled || !picked.path) {
         if (msg) msg.textContent = '';
         return;
       }
-      const outputDir = picked.path || prompt('Carpeta destino donde guardar el .zip portable:', state.installDir || '');
+      const outputDir = picked.path;
       if (!outputDir || !outputDir.trim()) return;
       const fastCompress = confirm('¿Usar compresión rápida para ahorrar espacio?\\n\\n• Aceptar = Compresión rápida (ahorra GB)\\n• Cancelar = Sin compresión / Store (súper rápido)');
       const res = await api('/launcher/api/pack-zip', {
@@ -3121,28 +3213,20 @@ const HTML_UI = `<!doctype html>
 
     let indieDetectedDir = '';
     async function pickIndieGameFolder() {
-      const msg = document.getElementById('indieAddMsg');
-      if (msg) { msg.style.color = 'var(--hyb-muted)'; msg.textContent = '📂 Abriendo selector de carpetas...'; }
-      const picked = await api('/launcher/api/pick-folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ initialDir: document.getElementById('indieFolderInput').value.trim() || state.installDir || '' }),
-      });
-      if (picked.cancelled) {
-        if (msg) msg.textContent = '';
-        return;
-      }
+      const picked = await openFolderBrowserModal(
+        document.getElementById('indieFolderInput').value.trim() || state.installDir || '',
+        '📂 Elegir carpeta del juego'
+      );
       if (picked.path) {
         document.getElementById('indieFolderInput').value = picked.path;
         await inspectIndieFolder(picked.path);
-      } else if (msg) {
-        msg.style.color = '#fca5a5';
-        msg.textContent = picked.error || 'No se pudo abrir el selector. Pegá la ruta de la carpeta manualmente.';
       }
     }
 
     async function inspectIndieFolder(rawFolder) {
-      const folderPath = String(rawFolder || '').trim();
+      const folderPath = String(rawFolder || '').trim().replace(/^["']+|["']+$/g, '');
+      const inp = document.getElementById('indieFolderInput');
+      if (inp && folderPath) inp.value = folderPath;
       const msg = document.getElementById('indieAddMsg');
       const box = document.getElementById('indieDetectedBox');
       if (!folderPath) {
@@ -3898,18 +3982,36 @@ function startSelfUpdateTask(downloadUrl, latestVersion, assetName) {
 
         const appRoot = path.resolve(__dirname, '..');
         const applyPs1 = path.join(tmpDir, 'apply-update.ps1');
+        const logDir = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'GameFin-Duo');
+        const updateLog = path.join(logDir, 'update.log');
         const escSrc = extractDir.replace(/'/g, "''");
         const escDst = appRoot.replace(/'/g, "''");
         const escTmp = tmpDir.replace(/'/g, "''");
+        const escLog = updateLog.replace(/'/g, "''");
         const psScript = [
-          'Start-Sleep -Milliseconds 1500',
+          `$log = '${escLog}'`,
+          `New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null`,
+          `"=== GameFin Update $(Get-Date) ===" | Out-File $log -Encoding utf8`,
+          'Start-Sleep -Milliseconds 1200',
           `try { Stop-Process -Id ${process.pid} -Force -ErrorAction SilentlyContinue } catch {}`,
-          'Start-Sleep -Milliseconds 600',
+          `try { Wait-Process -Id ${process.pid} -Timeout 6 -ErrorAction SilentlyContinue } catch {}`,
+          'Start-Sleep -Milliseconds 500',
           `$src = '${escSrc}'`,
           `$dst = '${escDst}'`,
-          'Copy-Item -Path "$src\\*" -Destination $dst -Recurse -Force',
-          `$exe = Join-Path $dst 'GameFin-Duo.exe'`,
-          'if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dst } else { Start-Process -FilePath (Join-Path $dst "GameFin-Duo.vbs") -WorkingDirectory $dst }',
+          `robocopy $src $dst /E /IS /IT /R:8 /W:1 /NP >> $log 2>&1`,
+          `"robocopy exit=$LASTEXITCODE" | Out-File $log -Append -Encoding utf8`,
+          `$nodeBin = Join-Path $dst 'runtime\\node.exe'`,
+          `$launcherJs = Join-Path $dst 'launcher\\gamefin-launcher.mjs'`,
+          `if (Test-Path $nodeBin) {`,
+          `  $env:GAMEFIN_NO_BROWSER = '1'`,
+          `  $env:GAMEFIN_LAUNCHER_PORT = '${LAUNCHER_PORT}'`,
+          `  Start-Process -FilePath $nodeBin -ArgumentList ('"' + $launcherJs + '"') -WorkingDirectory $dst -WindowStyle Hidden`,
+          `  "restarted node backend" | Out-File $log -Append -Encoding utf8`,
+          `} else {`,
+          `  $exe = Join-Path $dst 'GameFin-Duo.exe'`,
+          `  if (Test-Path $exe) { Start-Process -FilePath $exe -WorkingDirectory $dst }`,
+          `}`,
+          `Start-Sleep -Seconds 2`,
           `try { Remove-Item -Recurse -Force '${escTmp}' -ErrorAction SilentlyContinue } catch {}`,
         ].join('\r\n');
         await fs.promises.writeFile(applyPs1, psScript, 'utf8');
@@ -3917,14 +4019,15 @@ function startSelfUpdateTask(downloadUrl, latestVersion, assetName) {
         task.percent = 100;
         task.exitCode = 0;
         task.status = 'done';
-        task.logs.push('✓ Aplicando actualización y reiniciando GameFin Duo...');
+        task.logs.push('✓ Aplicando actualización con robocopy y reiniciando GameFin Duo...');
 
         spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', applyPs1], {
           detached: true,
           stdio: 'ignore',
+          windowsHide: true,
         }).unref();
 
-        setTimeout(() => process.exit(0), 1200);
+        setTimeout(() => process.exit(0), 1000);
       } else {
         // Linux / Bazzite AppImage atomic swap + relaunch
         const currentAppImage = path.resolve(process.env.APPIMAGE);
@@ -4006,6 +4109,55 @@ const server = http.createServer(async (req, res) => {
       cfg.installDir = resolved;
       writeJson(CONFIG_PATH, cfg);
       return json({ ok: true, installDir: resolved });
+    }
+    if (url.pathname === '/launcher/api/browse-fs' && req.method === 'GET') {
+      const raw = String(url.searchParams.get('dir') || '').trim().replace(/^["']+|["']+$/g, '');
+      const roots = [];
+      if (process.platform === 'win32') {
+        roots.push({ label: '🏠 Usuario', path: os.homedir() });
+        for (let c = 67; c <= 90; c++) {
+          const drv = `${String.fromCharCode(c)}:\\`;
+          try {
+            if (fs.existsSync(drv)) roots.push({ label: `💾 ${drv}`, path: drv });
+          } catch {}
+        }
+      } else {
+        roots.push({ label: '🏠 Home', path: os.homedir() });
+        for (const cand of ['/var/mnt', '/run/media', '/mnt', '/']) {
+          try {
+            if (fs.existsSync(cand)) roots.push({ label: `💾 ${cand}`, path: cand });
+          } catch {}
+        }
+      }
+
+      let cur = raw ? path.resolve(raw.replace(/^~(?=$|[\\/])/, os.homedir())) : getDefaultInstallDir();
+      if (!fs.existsSync(cur)) cur = os.homedir();
+      try {
+        if (fs.statSync(cur).isFile()) cur = path.dirname(cur);
+      } catch {
+        cur = os.homedir();
+      }
+
+      const dirs = [];
+      try {
+        const entries = fs.readdirSync(cur, { withFileTypes: true });
+        for (const ent of entries) {
+          if (!ent.isDirectory()) continue;
+          if (ent.name.startsWith('.') || ent.name === '$RECYCLE.BIN' || ent.name === 'System Volume Information') continue;
+          dirs.push({ name: ent.name, path: path.join(cur, ent.name) });
+        }
+        dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+      } catch (err) {
+        return json({ error: `No se pudo leer la carpeta ${cur}: ${err.message}`, roots, current: cur, parent: path.dirname(cur), dirs: [] });
+      }
+      const parent = path.dirname(cur);
+      return json({
+        ok: true,
+        current: cur,
+        parent: parent !== cur ? parent : '',
+        roots,
+        dirs,
+      });
     }
     if (url.pathname === '/launcher/api/pick-folder' && req.method === 'POST') {
       const body = await readBody(req);
@@ -4519,15 +4671,26 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/stores/inspect-folder' && req.method === 'POST') {
       const body = await readBody(req);
-      const rawDir = String(body.folderPath || '').trim();
+      const rawDir = String(body.folderPath || '').trim().replace(/^["']+|["']+$/g, '');
       if (!rawDir) return json({ error: 'Ingresá una carpeta válida.' }, 400);
-      const dir = path.resolve(rawDir.replace(/^~(?=$|[\\/])/, os.homedir()));
-      if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) {
-        return json({ error: `La carpeta no existe: ${dir}` }, 400);
+      let dir = path.resolve(rawDir.replace(/^~(?=$|[\\/])/, os.homedir()));
+      let directExe = '';
+      if (!fs.existsSync(dir)) {
+        return json({ error: `La ruta no existe: ${dir}` }, 400);
+      }
+      if (fs.statSync(dir).isFile()) {
+        directExe = dir;
+        dir = path.dirname(dir);
       }
       const skipDirs = /^(updates?|patch(?:es)?|dlcs?|bonus|soundtrack|ost|redist|_commonredist|directx|vcredist|crack|codex|rune|plaza|flt|tenoke|elamigos|__macosx|_iso_extract)$/i;
       const skipExes = /\b(unins\d*|uninstall|setup|install|installer|autorun|update|patch|hotfix|dlc|vcredist|dxsetup|redist|crash|unitycrashhandler|ue4prereq|dotNetFx|directx|quicksfv|md5)\b/i;
       const candidates = [];
+      if (directExe) {
+        try {
+          const st = fs.statSync(directExe);
+          candidates.push({ full: directExe, rel: path.relative(dir, directExe), depth: -1, size: st.size });
+        } catch {}
+      }
       const walk = (cur, depth) => {
         if (depth > 3) return;
         let entries;
