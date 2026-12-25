@@ -300,12 +300,12 @@ class GameFinHttpServer(
                             put("name", lib.getString("name"))
                             put("path", p)
                         }
-                        try {
-                            val st = StatFs(p)
+                        val stPair = DiskMonitor.statPath(appContext, p)
+                        if (stPair != null) {
                             diskObj.put("online", true)
-                            diskObj.put("total_bytes", st.totalBytes)
-                            diskObj.put("free_bytes", st.availableBytes)
-                        } catch (_: Exception) {
+                            diskObj.put("total_bytes", stPair.first)
+                            diskObj.put("free_bytes", stPair.second)
+                        } else {
                             diskObj.put("online", false)
                             diskObj.put("total_bytes", 0L)
                             diskObj.put("free_bytes", 0L)
@@ -313,17 +313,13 @@ class GameFinHttpServer(
                         disks.put(diskObj)
                     }
 
-                    val batIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                    val batteryJson = batIntent?.let { bi ->
-                        val level = bi.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                        val scale = bi.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
-                        val status = bi.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                        val tempTenths = bi.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, -1)
-                        JSONObject().apply {
-                            put("level", (level * 100) / scale)
-                            put("charging", status == BatteryManager.BATTERY_STATUS_CHARGING || status == BatteryManager.BATTERY_STATUS_FULL)
-                            if (tempTenths > 0) put("temperature_c", tempTenths / 10.0)
-                        }
+                    val thermal = DiskMonitor.readThermalInfo(appContext)
+                    val batteryJson = JSONObject().apply {
+                        if (thermal.batteryPercent >= 0) put("level", thermal.batteryPercent)
+                        put("charging", thermal.isCharging)
+                        thermal.deviceTempC?.let { put("temperature_c", it.toDouble()) }
+                        thermal.diskTempC?.let { put("disk_temperature_c", it.toDouble()) }
+                        put("thermal_status", thermal.thermalStatusLabel)
                     }
 
                     val dataSt = runCatching { StatFs(appContext.filesDir.absolutePath) }.getOrNull()

@@ -11,9 +11,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.content.res.ColorStateList
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -22,6 +24,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -31,6 +34,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnCopyUrl: Button
     private lateinit var tvPermissionStatus: TextView
     private lateinit var btnGrantStorage: Button
+    private lateinit var btnRefreshHealth: Button
+    private lateinit var tvDiskTemp: TextView
+    private lateinit var tvTempHint: TextView
+    private lateinit var llDiskCapacities: LinearLayout
     private lateinit var btnRefreshDrives: Button
     private lateinit var btnPickUsbSystem: Button
     private lateinit var btnPickLibraryFolder: Button
@@ -69,6 +76,10 @@ class MainActivity : AppCompatActivity() {
         btnCopyUrl = findViewById(R.id.btnCopyUrl)
         tvPermissionStatus = findViewById(R.id.tvPermissionStatus)
         btnGrantStorage = findViewById(R.id.btnGrantStorage)
+        btnRefreshHealth = findViewById(R.id.btnRefreshHealth)
+        tvDiskTemp = findViewById(R.id.tvDiskTemp)
+        tvTempHint = findViewById(R.id.tvTempHint)
+        llDiskCapacities = findViewById(R.id.llDiskCapacities)
         btnRefreshDrives = findViewById(R.id.btnRefreshDrives)
         btnPickUsbSystem = findViewById(R.id.btnPickUsbSystem)
         btnPickLibraryFolder = findViewById(R.id.btnPickLibraryFolder)
@@ -104,7 +115,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnGrantStorage.setOnClickListener { requestStorageAccess() }
-        btnRefreshDrives.setOnClickListener { refreshDrives() }
+        btnRefreshHealth.setOnClickListener { refreshDiskHealth() }
+        btnRefreshDrives.setOnClickListener {
+            refreshDrives()
+            refreshDiskHealth()
+        }
         btnPickUsbSystem.setOnClickListener {
             try {
                 Toast.makeText(
@@ -238,6 +253,110 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshDrives()
+        refreshDiskHealth()
+    }
+
+    private fun refreshDiskHealth() {
+        tvDiskTemp.text = "Leyendo sensores..."
+        Thread {
+            val thermal = runCatching { DiskMonitor.readThermalInfo(this) }.getOrNull()
+            val disks = runCatching { DiskMonitor.getAllDiskStats(this) }.getOrDefault(emptyList())
+
+            runOnUiThread {
+                if (thermal != null) {
+                    val primaryTemp = thermal.diskTempC ?: thermal.deviceTempC
+                    val tempColor = when {
+                        primaryTemp == null -> 0xFF94A3B8.toInt()
+                        primaryTemp >= 45f -> 0xFFF87171.toInt()
+                        primaryTemp >= 39f -> 0xFFFBBF24.toInt()
+                        else -> 0xFF34D399.toInt()
+                    }
+                    val parts = mutableListOf<String>()
+                    if (thermal.diskTempC != null) {
+                        parts.add(String.format(Locale.US, "💾 Disco: %.1f°C", thermal.diskTempC))
+                    }
+                    if (thermal.deviceTempC != null) {
+                        parts.add(String.format(Locale.US, "📱 Equipo/Batería: %.1f°C", thermal.deviceTempC))
+                    }
+                    if (thermal.batteryPercent >= 0) {
+                        val chg = if (thermal.isCharging) " ⚡" else ""
+                        parts.add("🔋 ${thermal.batteryPercent}%$chg")
+                    }
+                    parts.add("Estado: ${thermal.thermalStatusLabel}")
+                    tvDiskTemp.text = parts.joinToString("  •  ")
+                    tvDiskTemp.setTextColor(tempColor)
+                    tvTempHint.text = thermal.diskTempSource
+                } else {
+                    tvDiskTemp.text = "No se pudieron leer sensores térmicos"
+                    tvDiskTemp.setTextColor(0xFF94A3B8.toInt())
+                    tvTempHint.text = ""
+                }
+
+                llDiskCapacities.removeAllViews()
+                if (disks.isEmpty()) {
+                    val emptyTv = TextView(this).apply {
+                        text = "No se detectaron volúmenes montados."
+                        setTextColor(0xFF94A3B8.toInt())
+                        textSize = 13f
+                    }
+                    llDiskCapacities.addView(emptyTv)
+                } else {
+                    val dp = resources.displayMetrics.density
+                    for (disk in disks) {
+                        val card = LinearLayout(this).apply {
+                            orientation = LinearLayout.VERTICAL
+                            setBackgroundColor(0xFF0B0E14.toInt())
+                            val pad = (12 * dp).toInt()
+                            setPadding(pad, pad, pad, pad)
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                LinearLayout.LayoutParams.WRAP_CONTENT
+                            ).apply {
+                                topMargin = (8 * dp).toInt()
+                            }
+                        }
+
+                        val icon = if (disk.kind == "internal") "📱" else "🔌"
+                        val titleTv = TextView(this).apply {
+                            text = "$icon ${disk.name}  (${disk.usedPercent}% usado)"
+                            setTextColor(0xFFFFFFFF.toInt())
+                            textSize = 13f
+                            setTypeface(null, android.graphics.Typeface.BOLD)
+                        }
+                        card.addView(titleTv)
+
+                        val barColor = when {
+                            disk.usedPercent >= 90 -> 0xFFF87171.toInt()
+                            disk.usedPercent >= 75 -> 0xFFFBBF24.toInt()
+                            else -> 0xFF00A4DC.toInt()
+                        }
+                        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                            max = 100
+                            progress = disk.usedPercent
+                            progressTintList = ColorStateList.valueOf(barColor)
+                            progressBackgroundTintList = ColorStateList.valueOf(0xFF1E293B.toInt())
+                            layoutParams = LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                (10 * dp).toInt()
+                            ).apply {
+                                topMargin = (6 * dp).toInt()
+                                bottomMargin = (6 * dp).toInt()
+                            }
+                        }
+                        card.addView(bar)
+
+                        val detailTv = TextView(this).apply {
+                            text = "Libre: ${DiskMonitor.formatBytes(disk.availableBytes)}  •  Usado: ${DiskMonitor.formatBytes(disk.usedBytes)} / ${DiskMonitor.formatBytes(disk.totalBytes)}"
+                            setTextColor(0xFF34D399.toInt())
+                            textSize = 12f
+                        }
+                        card.addView(detailTv)
+
+                        llDiskCapacities.addView(card)
+                    }
+                }
+            }
+        }.start()
     }
 
     private fun hasStoragePermission(): Boolean {
