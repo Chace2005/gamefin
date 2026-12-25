@@ -2548,10 +2548,15 @@ const HTML_UI = `<!doctype html>
       const bar = document.getElementById('optExtrasBar');
       if (!bar) return;
       window._optExtrasPaths = { root: baseDir };
-      bar.innerHTML = '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>';
+      bar.innerHTML =
+        '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>' +
+        '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>';
       try {
         const res = await api('/launcher/api/install-extras/' + gameId);
-        const btns = ['<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>'];
+        const btns = [
+          '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>',
+          '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>',
+        ];
         const isos = res.isos || [];
         if (isos.length > 0) {
           btns.push('<button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="closeModals();runAction(\\'install-iso\\', optionGameId)">⚡ Instalar desde ISO (+ Updates)</button>');
@@ -2571,6 +2576,39 @@ const HTML_UI = `<!doctype html>
         });
         bar.innerHTML = btns.join('');
       } catch {}
+    }
+
+    async function packInstalledGameZip() {
+      if (!optionGameId) return;
+      const msg = document.getElementById('optMoveMsg');
+      if (msg) msg.textContent = '📂 Elegí dónde guardar el archivo .zip portable...';
+      const picked = await api('/launcher/api/pick-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initialDir: state.installDir || '' }),
+      });
+      if (picked.cancelled) {
+        if (msg) msg.textContent = '';
+        return;
+      }
+      const outputDir = picked.path || prompt('Carpeta destino donde guardar el .zip portable:', state.installDir || '');
+      if (!outputDir || !outputDir.trim()) return;
+      const fastCompress = confirm('¿Usar compresión rápida para ahorrar espacio?\\n\\n• Aceptar = Compresión rápida (ahorra GB)\\n• Cancelar = Sin compresión / Store (súper rápido)');
+      const res = await api('/launcher/api/pack-zip', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameId: optionGameId, outputDir: outputDir.trim(), storeOnly: !fastCompress }),
+      });
+      if (res.error) {
+        if (msg) msg.textContent = '✖ ' + res.error;
+        return;
+      }
+      state.activeTask = res.task;
+      const game = (state.allGames || []).find((g) => String(g.id) === String(optionGameId));
+      document.getElementById('taskTitle').textContent = '🗜️ Empaquetando .zip portable — ' + (game?.title || ('Juego #' + optionGameId));
+      closeModals();
+      openModal('taskModal');
+      pollTask();
     }
 
     async function openLocalFolder(targetPath) {
@@ -3453,6 +3491,107 @@ async function mountIsoNative(isoPath) {
   return { ok: true, message: `ISO abierta con el gestor del sistema (${path.basename(resolved)}).` };
 }
 
+function startPackZipTask(gameId, rawOutputDir, storeOnly = false) {
+  const reg = readJson(REGISTRY_PATH, {});
+  const entry = reg[String(gameId)];
+  if (!entry || !entry.dir) {
+    return { error: 'Este juego no está instalado localmente.' };
+  }
+  const srcDir = path.resolve(entry.dir);
+  if (!fs.existsSync(srcDir)) {
+    return { error: `No existe la carpeta del juego: ${srcDir}` };
+  }
+  const outputDir = path.resolve(String(rawOutputDir || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()));
+  const safeBase = String(entry.title || path.basename(srcDir)).replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${gameId}`;
+  let outZip = path.join(outputDir, `${safeBase}.zip`);
+  let n = 2;
+  while (fs.existsSync(outZip)) {
+    outZip = path.join(outputDir, `${safeBase}_${n}.zip`);
+    n += 1;
+  }
+  const partZip = `${outZip}.part`;
+
+  const taskId = `packzip_${gameId}_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'pack-zip',
+    gameId: String(gameId),
+    status: 'running',
+    logs: [
+      `🗜️ Empaquetando "${entry.title || safeBase}" en formato .zip portable (${storeOnly ? 'Sin compresión / Store' : 'Compresión rápida'})`,
+      `Origen: ${srcDir}`,
+      `Salida: ${outZip}`,
+    ],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '',
+    totalText: '',
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      await fs.promises.mkdir(outputDir, { recursive: true });
+      const { files, totalBytes } = await collectFilesRecursive(srcDir);
+      const validFiles = files.filter((f) => f.type === 'file' && !/\.(part|tmp)$/i.test(f.rel) && !f.rel.includes('_iso_extract'));
+      task.totalText = fmtBytesNode(totalBytes);
+      task.logs.push(`📊 ${validFiles.length} archivos (${task.totalText})...`);
+
+      const archiverMod = await import('../client/node_modules/archiver/index.js');
+      const archiverFn = archiverMod.default || archiverMod;
+      const output = fs.createWriteStream(partZip);
+      const archive = archiverFn('zip', {
+        store: Boolean(storeOnly),
+        zlib: { level: storeOnly ? 0 : 1 },
+        forceZip64: true,
+      });
+
+      let lastPct = -1;
+      archive.on('progress', (prog) => {
+        const processed = prog?.fs?.processedBytes || 0;
+        const pct = totalBytes > 0 ? Math.min(98, Math.round((processed / totalBytes) * 98)) : 50;
+        task.percent = Math.max(1, pct);
+        task.downloadedText = fmtBytesNode(processed);
+        if (pct >= lastPct + 10) {
+          lastPct = pct;
+          task.logs.push(`Empaquetando: ${task.downloadedText} / ${task.totalText} (${pct}%)`);
+        }
+      });
+
+      const donePromise = new Promise((resolve, reject) => {
+        output.on('close', resolve);
+        output.on('error', reject);
+        archive.on('error', reject);
+      });
+
+      archive.pipe(output);
+      for (const f of validFiles) {
+        archive.file(f.full, { name: f.rel.replace(/\\/g, '/') });
+      }
+      await archive.finalize();
+      await donePromise;
+
+      await fs.promises.rename(partZip, outZip);
+      const finalStat = await fs.promises.stat(outZip);
+      task.percent = 100;
+      task.exitCode = 0;
+      task.status = 'done';
+      task.downloadedText = fmtBytesNode(finalStat.size);
+      task.logs.push(`✓ ¡Listo! Archivo portable creado (${fmtBytesNode(finalStat.size)}):`);
+      task.logs.push(outZip);
+      task.logs.push('💡 Copiá este .zip a tu disco USB de la tablet y escaneá la biblioteca.');
+      openFolderNative(outputDir);
+    } catch (err) {
+      try { if (fs.existsSync(partZip)) fs.rmSync(partZip, { force: true }); } catch {}
+      task.exitCode = 1;
+      task.status = 'error';
+      task.logs.push(`✖ Error empaquetando .zip: ${err.message}`);
+    }
+  })();
+
+  return { task };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -3496,6 +3635,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/launcher/api/move-install' && req.method === 'POST') {
       const body = await readBody(req);
       const result = startMoveInstallTask(body.gameId, body.targetBaseDir);
+      if (result.error) return json({ error: result.error }, 400);
+      return json({ ok: true, task: result.task });
+    }
+    if (url.pathname === '/launcher/api/pack-zip' && req.method === 'POST') {
+      const body = await readBody(req);
+      const result = startPackZipTask(body.gameId, body.outputDir, Boolean(body.storeOnly));
       if (result.error) return json({ error: result.error }, 400);
       return json({ ok: true, task: result.task });
     }
