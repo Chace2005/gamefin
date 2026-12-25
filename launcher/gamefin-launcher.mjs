@@ -442,50 +442,77 @@ const HTML_UI = `<!doctype html>
       width: max-content;
     }
 
-    /* Toolbar: Clean Glass Bar with Large Touch Targets */
+    /* Toolbar: Sleek Single-Row Console Bar (Segmented Filter Capsule + Compact Controls) */
     .duo-toolbar {
       display: flex;
       align-items: center;
       justify-content: space-between;
-      flex-wrap: wrap;
-      gap: 10px;
-      padding: 8px 14px;
-      margin: 0 10px 8px;
-      border-radius: 18px;
-      background: rgba(15, 23, 42, 0.34);
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      backdrop-filter: blur(14px);
+      flex-wrap: nowrap;
+      gap: 12px;
+      padding: 0 12px 10px;
+      overflow-x: auto;
+      scrollbar-width: none;
     }
-    html[data-theme="light"] .duo-toolbar {
-      background: rgba(255, 255, 255, 0.65);
+    .duo-toolbar::-webkit-scrollbar { display: none; }
+    .duo-segmented {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      border: 1px solid rgba(255, 255, 255, 0.09);
+      backdrop-filter: blur(12px);
+      flex-shrink: 0;
+    }
+    html[data-theme="light"] .duo-segmented {
+      background: rgba(0, 0, 0, 0.05);
       border-color: rgba(0, 0, 0, 0.08);
     }
+    .duo-segmented .tb-pill {
+      border: 0;
+      background: transparent;
+      min-height: 36px;
+      padding: 6px 14px;
+      color: var(--hyb-muted);
+    }
+    .duo-segmented .tb-pill:hover {
+      color: var(--hyb-fg);
+      background: rgba(255, 255, 255, 0.07);
+    }
+    .duo-segmented .tb-pill.active {
+      background: rgba(76, 201, 243, 0.22);
+      color: var(--hyb-fg);
+      box-shadow: 0 2px 10px rgba(76, 201, 243, 0.22);
+    }
     .duo-toolbar-group {
-      display: flex;
+      display: inline-flex;
       align-items: center;
-      flex-wrap: wrap;
+      flex-wrap: nowrap;
       gap: 8px;
+      flex-shrink: 0;
     }
     .tb-pill, .tb-select {
-      min-height: 40px;
-      padding: 8px 16px;
+      min-height: 38px;
+      padding: 7px 14px;
       border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      background: rgba(255, 255, 255, 0.07);
+      border: 1px solid rgba(255, 255, 255, 0.11);
+      background: rgba(255, 255, 255, 0.06);
       color: var(--hyb-fg);
-      font-size: 13.5px;
+      font-size: 13px;
       font-weight: 600;
       cursor: pointer;
-      backdrop-filter: blur(8px);
+      white-space: nowrap;
+      backdrop-filter: blur(10px);
       transition: transform 140ms cubic-bezier(.22,1,.36,1), background 160ms ease, border-color 160ms ease, color 160ms ease;
     }
     .tb-pill:hover, .tb-select:hover { border-color: var(--hyb-cyan); background: rgba(76, 201, 243, 0.14); }
     .tb-pill:active { transform: scale(0.94); }
     .tb-pill.active {
-      background: rgba(50, 172, 179, 0.28);
+      background: rgba(76, 201, 243, 0.24);
       border-color: var(--hyb-cyan);
       color: var(--hyb-cyan);
-      box-shadow: 0 4px 14px rgba(76, 201, 243, 0.18);
+      box-shadow: 0 3px 12px rgba(76, 201, 243, 0.18);
     }
     .tb-select option { background: #14171f; color: #fff; }
 
@@ -1013,7 +1040,7 @@ const HTML_UI = `<!doctype html>
     <!-- Center Stage -->
     <div class="stage">
       <div class="duo-toolbar">
-        <div class="duo-toolbar-group" id="filterPills">
+        <div class="duo-segmented" id="filterPills">
           <button class="tb-pill active" data-filter="all" onclick="setHomeFilter('all')">Todos</button>
           <button class="tb-pill" data-filter="installed" onclick="setHomeFilter('installed')">💻 Acá</button>
           <button class="tb-pill" data-filter="otherpc" onclick="setHomeFilter('otherpc')">🖥️ Otra PC</button>
@@ -1022,19 +1049,17 @@ const HTML_UI = `<!doctype html>
         </div>
         <div class="duo-toolbar-group">
           <select id="sortSelect" class="tb-select" onchange="setHomeSort(this.value)" title="Ordenar biblioteca">
-            <option value="manual">Orden: Manual</option>
-            <option value="title">Orden: A-Z</option>
-            <option value="installed">Orden: Instalados primero</option>
-            <option value="recent">Orden: Recientes</option>
-            <option value="playtime">Orden: Más jugados</option>
-            <option value="platform">Orden: Plataforma</option>
+            <option value="manual">⇅ Manual</option>
+            <option value="title">⇅ A-Z</option>
+            <option value="installed">⇅ Instalados</option>
+            <option value="recent">⇅ Recientes</option>
+            <option value="playtime">⇅ Más jugados</option>
+            <option value="platform">⇅ Plataforma</option>
           </select>
-          <button id="btnReorderMode" class="tb-pill" onclick="toggleTouchReorderMode()" title="Activar modo arrastrar con el dedo en pantalla táctil">✋ Ordenar</button>
-          <button id="btnMoveLeft" class="tb-pill" onclick="moveFocusedGame(-1)" title="Mover juego a la izquierda">◀</button>
-          <button id="btnMoveRight" class="tb-pill" onclick="moveFocusedGame(1)" title="Mover juego a la derecha">▶</button>
-          <button class="tb-pill" id="ratioPoster" onclick="setTileRatio('poster')" title="Carátula rectangular 2:3">▯ 2:3</button>
-          <button class="tb-pill" id="ratioSquare" onclick="setTileRatio('square')" title="Carátula cuadrada 1:1">□ 1:1</button>
-          <button class="tb-pill" id="ratioWide" onclick="setTileRatio('wide')" title="Carátula panorámica 16:9">▭ 16:9</button>
+          <button id="btnRatioCycle" class="tb-pill" onclick="cycleTileRatio()" title="Cambiar forma de carátula (2:3 / 1:1 / 16:9)">▯ 2:3</button>
+          <button id="btnReorderMode" class="tb-pill" onclick="toggleTouchReorderMode()" title="Ordenar manualmente arrastrando">✋ Ordenar</button>
+          <button id="btnMoveLeft" class="tb-pill" style="display:none" onclick="moveFocusedGame(-1)" title="Mover a la izquierda">◀</button>
+          <button id="btnMoveRight" class="tb-pill" style="display:none" onclick="moveFocusedGame(1)" title="Mover a la derecha">▶</button>
         </div>
       </div>
 
@@ -1644,15 +1669,13 @@ const HTML_UI = `<!doctype html>
       });
       const sortEl = document.getElementById('sortSelect');
       if (sortEl) sortEl.value = state.homeSort;
-      const isManual = state.homeSort === 'manual';
       const ml = document.getElementById('btnMoveLeft');
       const mr = document.getElementById('btnMoveRight');
-      if (ml) ml.style.display = isManual ? 'inline-flex' : 'none';
-      if (mr) mr.style.display = isManual ? 'inline-flex' : 'none';
-      ['poster', 'square', 'wide'].forEach((r) => {
-        const el = document.getElementById('ratio' + r.charAt(0).toUpperCase() + r.slice(1));
-        if (el) el.classList.toggle('active', state.tileRatio === r);
-      });
+      if (ml) ml.style.display = touchReorderMode ? 'inline-flex' : 'none';
+      if (mr) mr.style.display = touchReorderMode ? 'inline-flex' : 'none';
+      const ratioLabels = { poster: '▯ 2:3', square: '□ 1:1', wide: '▭ 16:9' };
+      const rBtn = document.getElementById('btnRatioCycle');
+      if (rBtn) rBtn.textContent = ratioLabels[state.tileRatio] || '▯ 2:3';
       const car = document.getElementById('carousel');
       if (car) {
         car.classList.remove('ratio-poster', 'ratio-square', 'ratio-wide');
@@ -1664,6 +1687,12 @@ const HTML_UI = `<!doctype html>
       state.tileRatio = r;
       localStorage.setItem('gamefin_tile_ratio', r);
       syncToolbarUi();
+    }
+
+    function cycleTileRatio() {
+      const order = ['poster', 'square', 'wide'];
+      const next = order[(order.indexOf(state.tileRatio || 'poster') + 1) % order.length];
+      setTileRatio(next);
     }
 
     function setHomeFilter(f) {
@@ -1745,6 +1774,7 @@ const HTML_UI = `<!doctype html>
       }
       const row = document.getElementById('carousel');
       if (row) row.classList.toggle('reordering', touchReorderMode);
+      syncToolbarUi();
     }
 
     function persistCurrentOrder() {
