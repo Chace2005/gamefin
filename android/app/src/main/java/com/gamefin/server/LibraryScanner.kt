@@ -281,11 +281,28 @@ object LibraryScanner {
 
                 var existingId: Long? = null
                 var existingLocalCover = ""
-                wdb.rawQuery("SELECT id, local_cover_path FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
+                var existingSaveHint = ""
+                var existingTitle = ""
+                wdb.rawQuery("SELECT id, local_cover_path, save_path_hint, title FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
                     if (c.moveToFirst()) {
                         existingId = c.getLong(0)
                         existingLocalCover = c.getString(1) ?: ""
+                        existingSaveHint = c.getString(2) ?: ""
+                        existingTitle = c.getString(3) ?: ""
                     }
+                }
+
+                val resolvedTitle = existingTitle.ifBlank { cleanTitle(entryName) }
+                val autoSaveHint = if (existingSaveHint.isBlank()) {
+                    val probe = JSONObject().apply {
+                        put("title", resolvedTitle)
+                        put("platform", platform)
+                        put("game_type", gameType)
+                    }
+                    val sugg = SavePathsDb.detectForGame(probe)
+                    if (sugg.length() > 0) sugg.getJSONObject(0).optString("path", "") else ""
+                } else {
+                    existingSaveHint
                 }
 
                 val gameId: Long = if (existingId != null) {
@@ -294,6 +311,9 @@ object LibraryScanner {
                         put("game_type", gameType)
                         if (existingLocalCover.isBlank() && localCoverPath.isNotBlank()) {
                             put("local_cover_path", localCoverPath)
+                        }
+                        if (existingSaveHint.isBlank() && autoSaveHint.isNotBlank()) {
+                            put("save_path_hint", autoSaveHint)
                         }
                         put("is_missing", 0)
                     }
@@ -304,7 +324,7 @@ object LibraryScanner {
                 } else {
                     val cv = ContentValues().apply {
                         put("library_id", libraryId)
-                        put("title", cleanTitle(entryName))
+                        put("title", resolvedTitle)
                         put("rel_path", entryName)
                         put("abs_path", absPath)
                         put("entry_type", entryType)
@@ -312,6 +332,9 @@ object LibraryScanner {
                         put("platform", platform)
                         put("size_bytes", totalSize)
                         put("local_cover_path", localCoverPath)
+                        if (autoSaveHint.isNotBlank()) {
+                            put("save_path_hint", autoSaveHint)
+                        }
                         put("is_missing", 0)
                     }
                     added++

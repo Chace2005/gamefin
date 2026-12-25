@@ -689,7 +689,20 @@ async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
   const gameDir = entry.dir || '';
 
   const game = gameObj || (await fetchJson(`/api/games/${gameId}`).catch(() => ({}))).game || {};
-  const rawHint = explicitPath || game.save_path_hint || entry.savePath || '';
+  let rawHint = explicitPath || game.save_path_hint || entry.savePath || '';
+
+  if (!rawHint && SERVER) {
+    try {
+      const suggRes = await fetchJson(`/api/games/${gameId}/save-suggestions`);
+      const firstSugg = (suggRes.suggestions || [])[0]?.path || '';
+      if (firstSugg) {
+        rawHint = firstSugg;
+        console.log(`💡 Ruta sugerida por GameFin para "${game.title || gameId}": ${rawHint}`);
+      }
+    } catch {
+      // ignore suggestion fetch errors
+    }
+  }
 
   if (rawHint) {
     const nativeExpanded = expandSavePath(rawHint, gameDir);
