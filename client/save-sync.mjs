@@ -28,9 +28,47 @@ export function recordSyncedSave(gameId, { saveId, localHash, syncedAt = new Dat
   saveSyncState(st);
 }
 
+const MACHINE_CONFIG_DIR_RE =
+  /(^|\/)(logs?|crashes?|crashreports?|shadercache|pipelinecache|cache|temp|tmp|config\/windows(?:noeditor)?|config\/linux|saved\/logs|saved\/crashes)(\/|$)/i;
+
+const MACHINE_CONFIG_FILE_RE = new RegExp(
+  '^(' +
+    [
+      'graphicsconfig\\.xml',
+      'hardware_settings_(?:config|info)\\.xml',
+      'gameusersettings\\.ini',
+      'engine\\.ini',
+      'scalability\\.ini',
+      'deviceprofiles\\.ini',
+      'hardware\\.ini',
+      'compat\\.ini',
+      'input\\.ini',
+      '(?:video|graphics|display|render|resolution|screen|monitor|audio|sound|system|local)[._-]?(?:config|settings|options|prefs)?\\.(?:ini|cfg|xml|json|txt)',
+      '(?:config|settings|options|prefs|user\\.settings)\\.(?:ini|cfg|xml)',
+      'steam_autocloud\\.vdf',
+      '.*\\.(?:log|tmp|dmp|shadercache|upipelinecache|dxvk-cache|foz)',
+    ].join('|') +
+    ')$',
+  'i'
+);
+
+/**
+ * Returns true if a relative path inside a save directory is a machine-specific
+ * graphics/display/cache/log file that should stay independent per PC/handheld.
+ */
+export function isMachineConfigFile(relPath) {
+  const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\/+/, '');
+  if (!norm) return false;
+  if (MACHINE_CONFIG_DIR_RE.test(norm)) return true;
+  const base = path.posix.basename(norm);
+  // Never exclude files that explicitly look like savegame slots
+  if (/\.(sl2|sav|save|srm|ess|fos|slot|state)$/i.test(base)) return false;
+  return MACHINE_CONFIG_FILE_RE.test(base);
+}
+
 /**
  * Computes a deterministic fingerprint (hash, totalBytes, fileCount, latestMtimeMs)
- * for a local save directory or file.
+ * for a local save directory or file (ignoring machine-specific graphics/config files).
  */
 export function fingerprintLocalSave(savePath) {
   if (!savePath || !fs.existsSync(savePath)) {
@@ -50,17 +88,20 @@ export function fingerprintLocalSave(savePath) {
     return { exists: true, fileCount, totalBytes, latestMtimeMs, hash: hash.digest('hex') };
   }
 
-  const files = [];
+  const allFiles = [];
   const walk = (dir) => {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (ent.name.startsWith('.')) continue;
       const full = path.join(dir, ent.name);
       if (ent.isDirectory()) walk(full);
-      else if (ent.isFile()) files.push(full);
+      else if (ent.isFile()) allFiles.push(full);
     }
   };
   walk(savePath);
-  files.sort();
+  allFiles.sort();
+
+  const saveOnly = allFiles.filter((f) => !isMachineConfigFile(path.relative(savePath, f)));
+  const files = saveOnly.length > 0 ? saveOnly : allFiles;
 
   for (const f of files) {
     const st = fs.statSync(f);

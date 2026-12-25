@@ -17,6 +17,7 @@ import {
 import {
   detectSaveConflict,
   fingerprintLocalSave,
+  isMachineConfigFile,
   recordSyncedSave,
 } from './save-sync.mjs';
 import { scanAllInstalledStoreGames } from './store-scanner.mjs';
@@ -762,14 +763,33 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
 
   if (fs.statSync(resolvedSource).isDirectory()) {
     const tmpZip = path.join(os.tmpdir(), `gamefin_save_${gameId}_${Date.now()}.zip`);
-    console.log(`📦 Comprimiendo carpeta de partidas: ${resolvedSource}...`);
+    console.log(`📦 Comprimiendo partidas guardadas: ${resolvedSource}...`);
+    const allFiles = [];
+    const walkSave = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (ent.name.startsWith('.')) continue;
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walkSave(full);
+        else if (ent.isFile()) allFiles.push({ full, rel: path.relative(resolvedSource, full).replace(/\\/g, '/') });
+      }
+    };
+    walkSave(resolvedSource);
+    const excluded = allFiles.filter((f) => isMachineConfigFile(f.rel));
+    const included = allFiles.filter((f) => !isMachineConfigFile(f.rel));
+    const toPack = included.length > 0 ? included : allFiles;
+    if (included.length > 0 && excluded.length > 0) {
+      const sample = excluded.slice(0, 3).map((e) => path.basename(e.rel)).join(', ');
+      console.log(`🖥 Omitidos ${excluded.length} archivo(s) de config de máquina (${sample}) para mantener tus gráficos independientes.`);
+    }
     await new Promise((resolve, reject) => {
       const output = fs.createWriteStream(tmpZip);
       const archive = archiver('zip', { zlib: { level: 6 } });
       output.on('close', resolve);
       archive.on('error', reject);
       archive.pipe(output);
-      archive.directory(resolvedSource, false);
+      for (const f of toPack) {
+        archive.file(f.full, { name: f.rel });
+      }
       archive.finalize();
     });
     uploadPath = tmpZip;
@@ -858,8 +878,39 @@ async function pullSave(
   await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmpFile));
 
   if (path.extname(tmpFile).toLowerCase() === '.zip') {
-    extractZip(tmpFile, resolvedTarget);
-    fs.unlinkSync(tmpFile);
+    // Extract into temp staging dir and copy only savegame files, preserving local machine graphics/config files
+    const stageDir = path.join(os.tmpdir(), `gamefin_pull_stage_${chosen.id}_${Date.now()}`);
+    fs.mkdirSync(stageDir, { recursive: true });
+    try {
+      extractZip(tmpFile, stageDir);
+      const stagedFiles = [];
+      const walkStage = (dir) => {
+        for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, ent.name);
+          if (ent.isDirectory()) walkStage(full);
+          else if (ent.isFile()) stagedFiles.push({ full, rel: path.relative(stageDir, full).replace(/\\/g, '/') });
+        }
+      };
+      walkStage(stageDir);
+      const saveOnly = stagedFiles.filter((f) => !isMachineConfigFile(f.rel));
+      const toCopy = saveOnly.length > 0 ? saveOnly : stagedFiles;
+      let skippedCfg = 0;
+      for (const f of stagedFiles) {
+        if (!toCopy.includes(f)) {
+          skippedCfg += 1;
+          continue;
+        }
+        const outPath = path.join(resolvedTarget, f.rel);
+        fs.mkdirSync(path.dirname(outPath), { recursive: true });
+        fs.copyFileSync(f.full, outPath);
+      }
+      if (skippedCfg > 0) {
+        console.log(`🖥 Conservados tus ajustes gráficos locales (${skippedCfg} archivo(s) de config del otro equipo omitidos).`);
+      }
+    } finally {
+      try { fs.rmSync(stageDir, { recursive: true, force: true }); } catch {}
+      try { fs.unlinkSync(tmpFile); } catch {}
+    }
   } else {
     fs.renameSync(tmpFile, path.join(resolvedTarget, chosen.file_name));
   }
