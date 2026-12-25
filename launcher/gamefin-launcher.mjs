@@ -1319,6 +1319,15 @@ const HTML_UI = `<!doctype html>
         </div>
         <div id="lanStatusMsg" style="font-size:13px;color:var(--hyb-muted)"></div>
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">📁 Carpeta predeterminada de instalación</strong>
+          <div class="field-row">
+            <input id="defaultInstallDirInput" type="text" placeholder="Ej: D:\Juegos o /run/media/deck/SD/GameFinGames" />
+            <button class="action-btn sec" onclick="browseDefaultInstallDir()">📂 Elegir...</button>
+            <button class="action-btn" onclick="saveDefaultInstallDir()">💾 Guardar</button>
+          </div>
+          <div id="defaultInstallDirMsg" style="font-size:12px;color:#34d399"></div>
+        </div>
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
           <strong style="font-size:13px;color:var(--hyb-fg)">🎮 Steam Gaming Mode (Bazzite / SteamOS)</strong>
           <div class="field-row" style="flex-wrap:wrap">
             <button class="action-btn sec" onclick="addGameFinToSteam()">🎮 Añadir GameFin Duo a Steam (1-clic)</button>
@@ -1436,6 +1445,16 @@ const HTML_UI = `<!doctype html>
             </p>
           </div>
         </div>
+        <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:10px;border-top:1px solid var(--hyb-separator)">
+          <span style="font-size:12px;color:var(--hyb-muted)">📁 Carpeta donde instalar (se crea subcarpeta del juego):</span>
+          <div class="field-row">
+            <input id="confirmInstallDirInput" type="text" placeholder="Ej: D:\Juegos o ~/GameFinGames" />
+            <button class="action-btn sec" onclick="browseConfirmInstallDir()">📂 Elegir...</button>
+          </div>
+          <label style="font-size:12px;color:var(--hyb-muted);display:flex;gap:6px;align-items:center;cursor:pointer">
+            <input id="confirmSaveDefaultDir" type="checkbox" checked /> Recordar como carpeta predeterminada
+          </label>
+        </div>
         <div class="field-row" style="margin-top:6px;flex-wrap:wrap">
           <button id="confirmInstallBtn" class="action-btn" onclick="confirmStartInstall()">⬇ Descargar e instalar acá</button>
           <button id="confirmStreamBtn" class="action-btn" style="display:none;background:linear-gradient(135deg,#6366f1,#06b6d4)" onclick="confirmStreamInstead()">🌙 Jugar por Stream (Moonlight)</button>
@@ -1458,6 +1477,17 @@ const HTML_UI = `<!doctype html>
           <button class="action-btn sec" onclick="moveOptionGame(1)">Mover derecha ▶</button>
           <button id="optStreamBtn" class="action-btn sec" onclick="closeModals();streamFocusedGame()">🌙 Stream (Moonlight)</button>
           <button id="optUninstallBtn" class="action-btn sec" style="color:#fca5a5" onclick="closeModals();uninstallFocused()">🗑 Desinstalar local</button>
+        </div>
+
+        <div id="optInstallLocationSection" style="display:none;border-top:1px solid var(--hyb-separator);padding-top:12px;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-cyan)">📦 Carpeta de instalación / Mover juego</strong>
+          <div id="optCurrentInstallPath" style="font-size:12px;color:var(--hyb-muted);font-family:monospace;word-break:break-all"></div>
+          <div class="field-row">
+            <input id="optMoveTargetInput" type="text" placeholder="Nueva carpeta destino (ej: D:\Juegos o /run/media/.../Games)" />
+            <button class="action-btn sec" onclick="browseMoveTargetDir()">📂 Elegir...</button>
+            <button class="action-btn" onclick="moveInstalledGame()">📦 Mover</button>
+          </div>
+          <div id="optMoveMsg" style="font-size:12px;color:var(--hyb-muted)"></div>
         </div>
 
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
@@ -1620,12 +1650,69 @@ const HTML_UI = `<!doctype html>
       state.viaTailscale = Boolean(cfg.viaTailscale);
       state.installed = cfg.installed || {};
       state.emulators = cfg.emulators || {};
+      state.installDir = cfg.installDir || '';
       document.getElementById('serverInput').value = state.server;
       const tsEl = document.getElementById('serverTailscaleInput');
       if (tsEl) tsEl.value = state.tailscaleServer;
+      const defDirEl = document.getElementById('defaultInstallDirInput');
+      if (defDirEl) defDirEl.value = state.installDir;
       renderEmulators();
       if (state.server || state.tailscaleServer) await loadGames();
       else await discoverLan();
+    }
+
+    async function pickFolderInto(inputId, msgId) {
+      const inp = document.getElementById(inputId);
+      const msg = msgId ? document.getElementById(msgId) : null;
+      if (msg) msg.textContent = '📂 Abriendo selector de carpetas...';
+      try {
+        const res = await api('/launcher/api/pick-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ initialDir: inp ? inp.value.trim() : (state.installDir || '') }),
+        });
+        if (res.path && inp) {
+          inp.value = res.path;
+          if (msg) msg.textContent = '✓ Carpeta seleccionada: ' + res.path;
+          return res.path;
+        }
+        if (res.cancelled) {
+          if (msg) msg.textContent = '';
+          return '';
+        }
+        if (msg) msg.textContent = res.error ? ('⚠ ' + res.error) : 'No se pudo abrir el selector. Escribí o pegá la ruta manualmente.';
+      } catch (err) {
+        if (msg) msg.textContent = '⚠ ' + err.message;
+      }
+      return '';
+    }
+
+    async function browseDefaultInstallDir() {
+      await pickFolderInto('defaultInstallDirInput', 'defaultInstallDirMsg');
+    }
+
+    async function saveDefaultInstallDir() {
+      const inp = document.getElementById('defaultInstallDirInput');
+      const msg = document.getElementById('defaultInstallDirMsg');
+      const dir = inp ? inp.value.trim() : '';
+      if (!dir) { if (msg) msg.textContent = 'Ingresá una ruta válida.'; return; }
+      const res = await api('/launcher/api/install-dir', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ installDir: dir }),
+      });
+      if (res.error) { if (msg) msg.textContent = '✖ ' + res.error; return; }
+      state.installDir = res.installDir || dir;
+      if (inp) inp.value = state.installDir;
+      if (msg) msg.textContent = '✓ Carpeta predeterminada guardada: ' + state.installDir;
+    }
+
+    async function browseConfirmInstallDir() {
+      await pickFolderInto('confirmInstallDirInput', null);
+    }
+
+    async function browseMoveTargetDir() {
+      await pickFolderInto('optMoveTargetInput', 'optMoveMsg');
     }
 
     async function discoverLan() {
@@ -2221,6 +2308,8 @@ const HTML_UI = `<!doctype html>
           otherEl.style.display = 'none';
           streamBtn.style.display = 'none';
         }
+        const dirEl = document.getElementById('confirmInstallDirInput');
+        if (dirEl) dirEl.value = state.installDir || '';
         openModal('installConfirmModal');
         return;
       }
@@ -2250,8 +2339,17 @@ const HTML_UI = `<!doctype html>
     function confirmStartInstall() {
       const g = pendingInstallGame;
       pendingInstallGame = null;
+      const dirEl = document.getElementById('confirmInstallDirInput');
+      const saveDefEl = document.getElementById('confirmSaveDefaultDir');
+      const destDir = dirEl ? dirEl.value.trim() : '';
+      const saveDefaultDir = Boolean(saveDefEl && saveDefEl.checked);
+      if (saveDefaultDir && destDir) {
+        state.installDir = destDir;
+        const defEl = document.getElementById('defaultInstallDirInput');
+        if (defEl) defEl.value = destDir;
+      }
       closeModals();
-      if (g) runAction('install', g.id);
+      if (g) runAction('install', g.id, 'cloud', { destDir, saveDefaultDir });
     }
 
     function confirmStreamInstead() {
@@ -2326,10 +2424,10 @@ const HTML_UI = `<!doctype html>
       renderCarousel();
     }
 
-    async function runAction(type, gameId, conflictPolicy = 'cloud') {
+    async function runAction(type, gameId, conflictPolicy = 'cloud', extra = {}) {
       const res = await api('/launcher/api/action', {
         method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ type, gameId, conflictPolicy })
+        body: JSON.stringify({ type, gameId, conflictPolicy, ...extra })
       });
       state.activeTask = res.task;
       const game = (state.allGames || []).find((g) => String(g.id) === String(gameId));
@@ -2337,6 +2435,39 @@ const HTML_UI = `<!doctype html>
         (type === 'play' ? '▶ Jugando (Cloud Sync)' : '⬇ Instalando') + ' — ' + (game?.title || ('Juego #' + gameId));
       if (type !== 'install') openModal('taskModal');
       renderDownloadBanner();
+      pollTask();
+    }
+
+    async function moveInstalledGame() {
+      if (!optionGameId) return;
+      const inp = document.getElementById('optMoveTargetInput');
+      const msg = document.getElementById('optMoveMsg');
+      const targetBaseDir = inp ? inp.value.trim() : '';
+      if (!targetBaseDir) {
+        if (msg) msg.textContent = '⚠ Elegí o escribí la carpeta destino primero.';
+        return;
+      }
+      const entry = state.installed[String(optionGameId)];
+      if (!entry?.dir) {
+        if (msg) msg.textContent = '⚠ Este juego no tiene carpeta local registrada.';
+        return;
+      }
+      if (!confirm('¿Mover la carpeta del juego a:\\n' + targetBaseDir + '\\n\\n(GameFin actualizará automáticamente la ruta y el ejecutable)')) return;
+      if (msg) msg.textContent = '📦 Iniciando traslado...';
+      const res = await api('/launcher/api/move-install', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ gameId: optionGameId, targetBaseDir }),
+      });
+      if (res.error) {
+        if (msg) msg.textContent = '✖ ' + res.error;
+        return;
+      }
+      state.activeTask = res.task;
+      const game = (state.allGames || []).find((g) => String(g.id) === String(optionGameId));
+      document.getElementById('taskTitle').textContent = '📦 Moviendo juego — ' + (game?.title || ('Juego #' + optionGameId));
+      closeModals();
+      openModal('taskModal');
       pollTask();
     }
 
@@ -2380,7 +2511,8 @@ const HTML_UI = `<!doctype html>
       const g = state.games[state.selectedIndex];
       if (!g) return;
       optionGameId = g.id;
-      const isInst = Boolean(state.installed[String(g.id)]);
+      const instEntry = state.installed[String(g.id)] || null;
+      const isInst = Boolean(instEntry);
       document.getElementById('optGameHeader').textContent = '⋮ Opciones — ' + g.title;
       document.getElementById('optSgdbQuery').value = g.title || '';
       document.getElementById('optSgdbResults').innerHTML = '';
@@ -2390,11 +2522,23 @@ const HTML_UI = `<!doctype html>
       document.getElementById('optCollectionInput').value = g.collection_tag || '';
       document.getElementById('optCoverUrlInput').value = g.cover_url || '';
       const spEl = document.getElementById('optSavePathInput');
-      if (spEl) spEl.value = g.save_path_hint || state.installed[String(g.id)]?.savePath || '';
+      if (spEl) spEl.value = g.save_path_hint || instEntry?.savePath || '';
       const swEl = document.getElementById('optSteamWrapCmd');
       if (swEl) swEl.value = '~/.local/bin/gamefin-steam-wrap ' + g.id + ' -- %command%';
       document.getElementById('optSaveMsg').textContent = '';
       document.getElementById('optUninstallBtn').style.display = isInst ? 'inline-flex' : 'none';
+      const locSec = document.getElementById('optInstallLocationSection');
+      if (locSec) {
+        locSec.style.display = isInst && instEntry?.dir ? 'flex' : 'none';
+        if (isInst && instEntry?.dir) {
+          document.getElementById('optCurrentInstallPath').textContent = '📁 Ubicación actual: ' + instEntry.dir;
+          document.getElementById('optMoveTargetInput').value = state.installDir || '';
+          document.getElementById('optMoveMsg').textContent =
+            instEntry.store === 'Steam'
+              ? 'ℹ Nota: este juego es de Steam; si lo movés acá, recordá actualizar la biblioteca de Steam si hace falta.'
+              : 'Elegí la carpeta padre destino (se moverá la carpeta completa y se actualizará el acceso automáticamente).';
+        }
+      }
       openModal('gameOptionsModal');
     }
 
@@ -2932,6 +3076,237 @@ async function resolveActiveServer(cfg, forceRefresh = false) {
   return cachedRoute;
 }
 
+function getDefaultInstallDir(cfg = null) {
+  const c = cfg || readJson(CONFIG_PATH, {});
+  const raw = String(c.installDir || process.env.GAMEFIN_INSTALL_DIR || '').trim();
+  if (raw) return path.resolve(raw.replace(/^~(?=$|[\\/])/, os.homedir()));
+  return path.join(os.homedir(), 'GameFinGames');
+}
+
+function fmtBytesNode(bytes) {
+  const b = Number(bytes || 0);
+  if (!b) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  const i = Math.min(u.length - 1, Math.floor(Math.log(b) / Math.log(1024)));
+  return `${(b / 1024 ** i).toFixed(i > 1 ? 2 : 0)} ${u[i]}`;
+}
+
+function runCommandCapture(cmd, args, timeoutMs = 120000) {
+  return new Promise((resolve) => {
+    let stdout = '';
+    let stderr = '';
+    let settled = false;
+    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: false });
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        try { child.kill(); } catch {}
+        resolve({ code: -1, stdout, stderr: 'Tiempo de espera agotado' });
+      }
+    }, timeoutMs);
+    child.stdout?.on('data', (d) => { stdout += d.toString('utf8'); });
+    child.stderr?.on('data', (d) => { stderr += d.toString('utf8'); });
+    child.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ code: -1, stdout, stderr: err.message, enoent: err.code === 'ENOENT' });
+      }
+    });
+    child.on('close', (code) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        resolve({ code, stdout, stderr });
+      }
+    });
+  });
+}
+
+async function pickFolderDialog(initialDir) {
+  const initPath = initialDir
+    ? path.resolve(String(initialDir).replace(/^~(?=$|[\\/])/, os.homedir()))
+    : getDefaultInstallDir();
+  const safeInit = fs.existsSync(initPath) ? initPath : os.homedir();
+
+  if (process.platform === 'win32') {
+    const escaped = safeInit.replace(/'/g, "''");
+    const psScript = [
+      'Add-Type -AssemblyName System.Windows.Forms;',
+      '$f = New-Object System.Windows.Forms.Form;',
+      '$f.TopMost = $true; $f.StartPosition = "Manual"; $f.Location = New-Object System.Drawing.Point(-32000,-32000); $f.ShowInTaskbar = $false;',
+      '$d = New-Object System.Windows.Forms.FolderBrowserDialog;',
+      '$d.Description = "Elegí la carpeta para instalar o mover tus juegos de GameFin";',
+      '$d.UseDescriptionForTitle = $true;',
+      '$d.ShowNewFolderButton = $true;',
+      `$d.SelectedPath = '${escaped}';`,
+      'if ($d.ShowDialog($f) -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $d.SelectedPath }',
+      '$f.Dispose();',
+    ].join(' ');
+    const r = await runCommandCapture('powershell.exe', ['-NoProfile', '-STA', '-Command', psScript]);
+    const picked = r.stdout.trim().split(/\r?\n/).pop()?.trim() || '';
+    if (picked) return { ok: true, path: picked };
+    if (r.code === 0) return { ok: false, cancelled: true };
+    return { ok: false, error: r.stderr.trim() || 'No se pudo abrir el selector de Windows.' };
+  }
+
+  // Linux / Bazzite / SteamOS: try kdialog (KDE/Bazzite native), then zenity
+  const k = await runCommandCapture('kdialog', ['--getexistingdirectory', safeInit, '--title', 'Elegí la carpeta para GameFin']);
+  if (!k.enoent) {
+    const picked = k.stdout.trim();
+    if (k.code === 0 && picked) return { ok: true, path: picked };
+    return { ok: false, cancelled: true };
+  }
+  const z = await runCommandCapture('zenity', ['--file-selection', '--directory', `--filename=${safeInit}/`, '--title=Elegí la carpeta para GameFin']);
+  if (!z.enoent) {
+    const picked = z.stdout.trim();
+    if (z.code === 0 && picked) return { ok: true, path: picked };
+    return { ok: false, cancelled: true };
+  }
+  return { ok: false, error: 'No se encontró kdialog ni zenity. Escribí o pegá la ruta manualmente.' };
+}
+
+async function collectFilesRecursive(rootDir) {
+  const files = [];
+  let totalBytes = 0;
+  const walk = async (dir) => {
+    const entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      const rel = path.relative(rootDir, full);
+      if (ent.isDirectory()) {
+        files.push({ type: 'dir', full, rel, size: 0 });
+        await walk(full);
+      } else if (ent.isSymbolicLink()) {
+        const target = await fs.promises.readlink(full);
+        files.push({ type: 'symlink', full, rel, target, size: 0 });
+      } else if (ent.isFile()) {
+        const st = await fs.promises.stat(full);
+        totalBytes += st.size;
+        files.push({ type: 'file', full, rel, size: st.size, mode: st.mode });
+      }
+    }
+  };
+  await walk(rootDir);
+  return { files, totalBytes };
+}
+
+function startMoveInstallTask(gameId, rawTargetBaseDir) {
+  const reg = readJson(REGISTRY_PATH, {});
+  const entry = reg[String(gameId)];
+  if (!entry || !entry.dir) {
+    return { error: 'Este juego no está instalado localmente.' };
+  }
+  const srcDir = path.resolve(entry.dir);
+  if (!fs.existsSync(srcDir)) {
+    return { error: `No existe la carpeta origen: ${srcDir}` };
+  }
+  const targetBase = path.resolve(String(rawTargetBaseDir || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()));
+  const folderName = path.basename(srcDir);
+  const dstDir = path.join(targetBase, folderName);
+
+  const normSrc = process.platform === 'win32' ? srcDir.toLowerCase() : srcDir;
+  const normDst = process.platform === 'win32' ? dstDir.toLowerCase() : dstDir;
+  if (normSrc === normDst) {
+    return { error: 'El juego ya está en esa misma carpeta.' };
+  }
+  if (normDst.startsWith(normSrc + path.sep)) {
+    return { error: 'La carpeta destino no puede estar adentro de la carpeta actual del juego.' };
+  }
+  if (fs.existsSync(dstDir)) {
+    return { error: `Ya existe una carpeta en destino: ${dstDir}` };
+  }
+
+  const taskId = `move_${gameId}_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'move',
+    gameId: String(gameId),
+    status: 'running',
+    logs: [`📦 Moviendo "${entry.title || `Juego #${gameId}`}"`, `Origen: ${srcDir}`, `Destino: ${dstDir}`],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '',
+    totalText: '',
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      await fs.promises.mkdir(targetBase, { recursive: true });
+      let movedFast = false;
+      try {
+        await fs.promises.rename(srcDir, dstDir);
+        movedFast = true;
+        task.logs.push('⚡ Movido al instante (mismo disco/partición).');
+      } catch (renameErr) {
+        if (renameErr.code !== 'EXDEV' && renameErr.code !== 'EPERM' && renameErr.code !== 'EBUSY') {
+          throw renameErr;
+        }
+        task.logs.push('💿 Discos distintos detectados — copiando archivos con verificación...');
+        const { files, totalBytes } = await collectFilesRecursive(srcDir);
+        task.totalText = fmtBytesNode(totalBytes);
+        task.logs.push(`📊 ${files.filter((f) => f.type === 'file').length} archivos (${task.totalText})`);
+        await fs.promises.mkdir(dstDir, { recursive: true });
+        let copiedBytes = 0;
+        let lastLogPct = -1;
+        for (const item of files) {
+          const outPath = path.join(dstDir, item.rel);
+          if (item.type === 'dir') {
+            await fs.promises.mkdir(outPath, { recursive: true });
+          } else if (item.type === 'symlink') {
+            await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
+            try { await fs.promises.symlink(item.target, outPath); } catch {}
+          } else if (item.type === 'file') {
+            await fs.promises.mkdir(path.dirname(outPath), { recursive: true });
+            await fs.promises.copyFile(item.full, outPath);
+            copiedBytes += item.size;
+            const pct = totalBytes > 0 ? Math.min(96, Math.round((copiedBytes / totalBytes) * 96)) : 50;
+            task.percent = Math.max(1, pct);
+            task.downloadedText = fmtBytesNode(copiedBytes);
+            if (pct >= lastLogPct + 10) {
+              lastLogPct = pct;
+              task.logs.push(`Copiando: ${task.downloadedText} / ${task.totalText} (${pct}%)`);
+            }
+          }
+        }
+        task.logs.push('🧹 Eliminando copia anterior...');
+        await fs.promises.rm(srcDir, { recursive: true, force: true });
+      }
+
+      // Update installed.json registry with new dir and updated exe path
+      const freshReg = readJson(REGISTRY_PATH, {});
+      const cur = freshReg[String(gameId)] || entry;
+      let newExe = cur.exe || '';
+      if (newExe) {
+        const resolvedExe = path.resolve(newExe);
+        const normExe = process.platform === 'win32' ? resolvedExe.toLowerCase() : resolvedExe;
+        if (normExe === normSrc || normExe.startsWith(normSrc + path.sep)) {
+          newExe = path.join(dstDir, path.relative(srcDir, resolvedExe));
+        }
+      }
+      freshReg[String(gameId)] = {
+        ...cur,
+        dir: dstDir,
+        exe: newExe,
+        updatedAt: new Date().toISOString(),
+      };
+      writeJson(REGISTRY_PATH, freshReg);
+
+      task.percent = 100;
+      task.exitCode = 0;
+      task.status = 'done';
+      task.logs.push(`✓ Traslado completado (${movedFast ? 'instantáneo' : 'entre discos'}): ${dstDir}`);
+    } catch (err) {
+      task.exitCode = 1;
+      task.status = 'error';
+      task.logs.push(`✖ Error al mover: ${err.message}`);
+    }
+  })();
+
+  return { task };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -2952,9 +3327,31 @@ const server = http.createServer(async (req, res) => {
         tailscaleServer: cfg.tailscaleServer || process.env.GAMEFIN_TAILSCALE_SERVER || '',
         activeServer: cachedRoute.url || cfg.server || cfg.tailscaleServer || '',
         viaTailscale: cachedRoute.viaTailscale,
+        installDir: getDefaultInstallDir(cfg),
         installed: readJson(REGISTRY_PATH, {}),
         emulators: readJson(EMULATORS_PATH, {}),
       });
+    }
+    if (url.pathname === '/launcher/api/install-dir' && req.method === 'POST') {
+      const body = await readBody(req);
+      const raw = String(body.installDir || '').trim();
+      if (!raw) return json({ error: 'Ingresá una ruta válida.' }, 400);
+      const resolved = path.resolve(raw.replace(/^~(?=$|[\\/])/, os.homedir()));
+      const cfg = readJson(CONFIG_PATH, {});
+      cfg.installDir = resolved;
+      writeJson(CONFIG_PATH, cfg);
+      return json({ ok: true, installDir: resolved });
+    }
+    if (url.pathname === '/launcher/api/pick-folder' && req.method === 'POST') {
+      const body = await readBody(req);
+      const picked = await pickFolderDialog(body.initialDir || '');
+      return json(picked);
+    }
+    if (url.pathname === '/launcher/api/move-install' && req.method === 'POST') {
+      const body = await readBody(req);
+      const result = startMoveInstallTask(body.gameId, body.targetBaseDir);
+      if (result.error) return json({ error: result.error }, 400);
+      return json({ ok: true, task: result.task });
     }
     if (url.pathname === '/launcher/api/discover') {
       const servers = await discoverLanServers(1200);
@@ -2965,10 +3362,13 @@ const server = http.createServer(async (req, res) => {
       const cfg = readJson(CONFIG_PATH, {});
       if (body.server !== undefined) cfg.server = String(body.server || '').replace(/\/$/, '');
       if (body.tailscaleServer !== undefined) cfg.tailscaleServer = String(body.tailscaleServer || '').replace(/\/$/, '');
+      if (body.installDir !== undefined && String(body.installDir).trim()) {
+        cfg.installDir = path.resolve(String(body.installDir).trim().replace(/^~(?=$|[\\/])/, os.homedir()));
+      }
       writeJson(CONFIG_PATH, cfg);
       cachedRoute = { url: '', viaTailscale: false, checkedAt: 0 };
       const route = await resolveActiveServer(cfg, true);
-      return json({ ok: true, server: cfg.server, tailscaleServer: cfg.tailscaleServer || '', activeServer: route.url, viaTailscale: route.viaTailscale });
+      return json({ ok: true, server: cfg.server, tailscaleServer: cfg.tailscaleServer || '', installDir: getDefaultInstallDir(cfg), activeServer: route.url, viaTailscale: route.viaTailscale });
     }
     if (url.pathname === '/launcher/api/games') {
       const cfg = readJson(CONFIG_PATH, {});
@@ -3050,6 +3450,17 @@ const server = http.createServer(async (req, res) => {
       const route = await resolveActiveServer(cfg);
       const argsList = [body.type, String(body.gameId)];
       if (route.url) argsList.push('--server', route.url);
+      if (body.type === 'install') {
+        const rawDest = String(body.destDir || '').trim();
+        const destDir = rawDest
+          ? path.resolve(rawDest.replace(/^~(?=$|[\\/])/, os.homedir()))
+          : getDefaultInstallDir(cfg);
+        if (body.saveDefaultDir && rawDest) {
+          cfg.installDir = destDir;
+          writeJson(CONFIG_PATH, cfg);
+        }
+        argsList.push('--dest', destDir);
+      }
       if (body.type === 'play' && ['local', 'cloud'].includes(body.conflictPolicy)) {
         argsList.push('--conflict', body.conflictPolicy);
       }
