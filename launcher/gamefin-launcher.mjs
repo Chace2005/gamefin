@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.11';
+const LAUNCHER_VERSION = '0.10.12';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -2814,11 +2814,18 @@ const HTML_UI = `<!doctype html>
       }
       const outputDir = picked.path;
       if (!outputDir || !outputDir.trim()) return;
+      const versionInput = prompt('Versión del juego (opcional, ej: v1.06 — dejalo vacío si no querés agregar versión):', '');
+      if (versionInput === null) return;
       const fastCompress = confirm('¿Usar compresión rápida para ahorrar espacio?\\n\\n• Aceptar = Compresión rápida (ahorra GB)\\n• Cancelar = Sin compresión / Store (súper rápido)');
       const res = await api('/launcher/api/pack-zip', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ gameId: optionGameId, outputDir: outputDir.trim(), storeOnly: !fastCompress }),
+        body: JSON.stringify({
+          gameId: optionGameId,
+          outputDir: outputDir.trim(),
+          storeOnly: !fastCompress,
+          version: versionInput.trim(),
+        }),
       });
       if (res.error) {
         if (msg) msg.textContent = '✖ ' + res.error;
@@ -3797,7 +3804,7 @@ async function mountIsoNative(isoPath) {
   return { ok: true, message: `ISO abierta con el gestor del sistema (${path.basename(resolved)}).` };
 }
 
-function startPackZipTask(gameId, rawOutputDir, storeOnly = false) {
+function startPackZipTask(gameId, rawOutputDir, storeOnly = false, rawVersion = '') {
   const reg = readJson(REGISTRY_PATH, {});
   const entry = reg[String(gameId)];
   if (!entry || !entry.dir) {
@@ -3809,10 +3816,13 @@ function startPackZipTask(gameId, rawOutputDir, storeOnly = false) {
   }
   const outputDir = path.resolve(String(rawOutputDir || '').trim().replace(/^~(?=$|[\\/])/, os.homedir()));
   const safeBase = String(entry.title || path.basename(srcDir)).replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${gameId}`;
-  let outZip = path.join(outputDir, `${safeBase}.zip`);
+  const cleanVer = String(rawVersion || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+  const verTag = cleanVer ? (/^v/i.test(cleanVer) ? cleanVer : `v${cleanVer}`) : '';
+  const baseWithVer = verTag ? `${safeBase} [${verTag}]` : safeBase;
+  let outZip = path.join(outputDir, `${baseWithVer}.zip`);
   let n = 2;
   while (fs.existsSync(outZip)) {
-    outZip = path.join(outputDir, `${safeBase}_${n}.zip`);
+    outZip = path.join(outputDir, `${baseWithVer}_${n}.zip`);
     n += 1;
   }
   const partZip = `${outZip}.part`;
@@ -4213,7 +4223,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/pack-zip' && req.method === 'POST') {
       const body = await readBody(req);
-      const result = startPackZipTask(body.gameId, body.outputDir, Boolean(body.storeOnly));
+      const result = startPackZipTask(body.gameId, body.outputDir, Boolean(body.storeOnly), body.version || '');
       if (result.error) return json({ error: result.error }, 400);
       return json({ ok: true, task: result.task });
     }

@@ -1385,9 +1385,13 @@ async function cmdInstall() {
     console.log(`📦 Extrayendo ${downloadFileName} en ${gameDestDir}...`);
     extractZip(downloadPath, gameDestDir);
     console.log('✓ Extracción completada.');
-    if (isDir) {
-      try { fs.rmSync(downloadPath, { force: true }); } catch {}
-    }
+    try {
+      const remaining = fs.readdirSync(gameDestDir).filter((name) => path.join(gameDestDir, name) !== downloadPath);
+      if (remaining.length > 0 && fs.existsSync(downloadPath)) {
+        fs.rmSync(downloadPath, { force: true });
+        console.log(`🧹 Archivo comprimido eliminado para ahorrar espacio: ${downloadFileName}`);
+      }
+    } catch {}
   } else if ((ext === '.exe' || ext === '.msi') && !noLaunch) {
     console.log(`🚀 Lanzando instalador: ${downloadPath}`);
     runInstallerExe(downloadPath, gameId, gameDestDir);
