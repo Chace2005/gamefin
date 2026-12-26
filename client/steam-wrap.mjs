@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -168,51 +168,77 @@ async function main() {
     }
   }
 
-  // 2. Run Steam's exact %command% (ensure cwd matches .exe folder for games using relative asset/shader paths)
+  // 2. Run Steam's exact %command% asynchronously so we can trap SIGTERM/SIGHUP
+  // (e.g. when user presses Steam -> "Salir del juego" in Bazzite Gaming Mode) and STILL push saves!
   const startMs = Date.now();
   const exePath = (gameId && reg[gameId]?.exe) || '';
   const exeDir = exePath && fs.existsSync(exePath) && fs.statSync(exePath).isFile() ? path.dirname(exePath) : '';
-  const runRes = spawnSync(cmdParts[0], cmdParts.slice(1), {
+
+  let pushedAlready = false;
+  const finalizeAndPush = async (exitCode, reason = 'normal') => {
+    if (pushedAlready) return;
+    pushedAlready = true;
+    const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
+    log(`EXIT code=${exitCode ?? 0} elapsed=${elapsedSec}s reason=${reason}`);
+
+    // Brief grace delay so the game finishes flushing S0000.sl2 / save files to disk
+    await new Promise((r) => setTimeout(r, 800));
+
+    const postCompat = resolveSteamCompatDataPath(cmdParts);
+    if (postCompat) wrapEnv.STEAM_COMPAT_DATA_PATH = postCompat;
+
+    if (gameId && serverUrl) {
+      try {
+        await fetch(`${serverUrl}/api/games/${gameId}/playtime`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ seconds: elapsedSec }),
+          signal: AbortSignal.timeout(4000),
+        }).catch(() => {});
+
+        const pushRes = spawnSync(
+          process.execPath,
+          [CLIENT_SCRIPT, 'save-push', gameId, '--server', serverUrl],
+          { encoding: 'utf8', timeout: 45000, env: wrapEnv }
+        );
+        const out = (pushRes.stdout || '').trim();
+        const errOut = (pushRes.stderr || '').trim();
+        log(`PUSH exit=${pushRes.status} compat=${postCompat || 'none'} out=${out.slice(-300)} err=${errOut.slice(-200)}`);
+        if (pushRes.status === 0) {
+          notify('GameFin Cloud Saves', `✓ Partida de ${gameTitle} guardada en la nube`);
+        } else {
+          notify('GameFin Cloud Saves', `⚠ No se pudo subir la partida de ${gameTitle} (revisá steam-wrap.log)`);
+        }
+      } catch (err) {
+        log(`PUSH error=${err.message}`);
+      }
+    }
+    process.exit(exitCode ?? 0);
+  };
+
+  const child = spawn(cmdParts[0], cmdParts.slice(1), {
     cwd: exeDir || process.cwd(),
     stdio: 'inherit',
     env: process.env,
   });
-  const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
-  log(`EXIT code=${runRes.status ?? 0} elapsed=${elapsedSec}s`);
 
-  // Re-resolve compatPath after game exits (in case Steam created compatdata during this first run)
-  const postCompat = resolveSteamCompatDataPath(cmdParts);
-  if (postCompat) wrapEnv.STEAM_COMPAT_DATA_PATH = postCompat;
+  const handleTermination = (sig) => {
+    log(`SIGNAL ${sig} received — forwarding to game and syncing save...`);
+    try { child.kill(sig); } catch {}
+    // Wait up to 4s for child to close, then force push so Gaming Mode doesn't SIGKILL us first
+    setTimeout(() => { finalizeAndPush(0, `signal:${sig}`); }, 3500);
+  };
+  process.on('SIGTERM', () => handleTermination('SIGTERM'));
+  process.on('SIGINT', () => handleTermination('SIGINT'));
+  process.on('SIGHUP', () => handleTermination('SIGHUP'));
 
-  // 3. Post-exit Cloud Save Push + Playtime
-  if (gameId && serverUrl) {
-    try {
-      await fetch(`${serverUrl}/api/games/${gameId}/playtime`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ seconds: elapsedSec }),
-        signal: AbortSignal.timeout(4000),
-      }).catch(() => {});
-
-      const pushRes = spawnSync(
-        process.execPath,
-        [CLIENT_SCRIPT, 'save-push', gameId, '--server', serverUrl],
-        { encoding: 'utf8', timeout: 45000, env: wrapEnv }
-      );
-      const out = (pushRes.stdout || '').trim();
-      const errOut = (pushRes.stderr || '').trim();
-      log(`PUSH exit=${pushRes.status} compat=${postCompat || 'none'} out=${out.slice(-300)} err=${errOut.slice(-200)}`);
-      if (pushRes.status === 0) {
-        notify('GameFin Cloud Saves', `✓ Partida de ${gameTitle} guardada en la nube`);
-      } else {
-        notify('GameFin Cloud Saves', `⚠ No se pudo subir la partida de ${gameTitle} (revisá steam-wrap.log)`);
-      }
-    } catch (err) {
-      log(`PUSH error=${err.message}`);
-    }
-  }
-
-  process.exit(runRes.status ?? 0);
+  child.on('error', (err) => {
+    log(`SPAWN error=${err.message}`);
+    finalizeAndPush(1, 'spawn_error');
+  });
+  child.on('close', (code) => {
+    finalizeAndPush(code ?? 0, 'close');
+  });
 }
 
 main();
