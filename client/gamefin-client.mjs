@@ -394,19 +394,23 @@ function extractZip(zipPath, targetDir) {
 function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
   if (process.platform !== 'linux' || !rawHint) return '';
   const home = os.homedir();
-  // Map Windows env vars to relative paths inside Proton/Wine drive_c/users/<user>/
+  // Map Windows env vars OR previously stored Wine/Proton prefix paths to relative paths inside drive_c/users/<user>/
   const clean = rawHint.trim().replace(/\\/g, '/');
   let winRel = '';
   if (/^%APPDATA%\//i.test(clean)) winRel = 'AppData/Roaming/' + clean.replace(/^%APPDATA%\//i, '');
   else if (/^%LOCALAPPDATA%\//i.test(clean)) winRel = 'AppData/Local/' + clean.replace(/^%LOCALAPPDATA%\//i, '');
   else if (/^%DOCUMENTS%\//i.test(clean)) winRel = 'Documents/' + clean.replace(/^%DOCUMENTS%\//i, '');
   else if (/^%USERPROFILE%\//i.test(clean)) winRel = clean.replace(/^%USERPROFILE%\//i, '');
-  else return '';
+  else {
+    const driveCMatch = clean.match(/\/drive_c\/users\/[^/]+\/(.+)$/i);
+    if (driveCMatch) winRel = driveCMatch[1];
+    else return '';
+  }
 
   const userDirs = ['steamuser', os.userInfo().username, 'Public'];
   const prefixCandidates = [];
 
-  // 0. Active Steam Proton prefix (set by Steam when running via gamefin-steam-wrap in Gaming/Desktop Mode!)
+  // 0. Active Steam Proton prefix (set by Steam or derived from reaper AppId in gamefin-steam-wrap!)
   const activeCompat = String(process.env.STEAM_COMPAT_DATA_PATH || '').trim();
   if (activeCompat) {
     const activePfx = path.join(activeCompat, 'pfx');
@@ -414,18 +418,15 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
       const exact = path.join(activePfx, 'drive_c', 'users', u, winRel);
       if (fs.existsSync(exact)) return exact;
     }
-    // Even if the game hasn't created the save folder inside Steam's prefix yet (first launch),
-    // return Steam's exact prefix path so save-pull writes directly into the prefix Steam is about to boot!
     return path.join(activePfx, 'drive_c', 'users', 'steamuser', winRel);
   }
 
-  // 1. Exact Steam compatdata prefix if we know the Steam AppID
+  // 1. Collect all Steam compatdata roots (including secondary libraries / SD cards)
   const steamRoots = [
     path.join(home, '.local', 'share', 'Steam'),
     path.join(home, '.steam', 'steam'),
     path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
   ];
-  // Also parse libraryfolders.vdf for SD card / secondary Steam libraries
   const steamAppsDirs = new Set();
   for (const r of steamRoots) {
     const sa = path.join(r, 'steamapps');
@@ -448,20 +449,18 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
       prefixCandidates.push(path.join(sa, 'compatdata', String(entry.storeId), 'pfx'));
     }
   }
-
-  // 2. GameFin's own Wine/Proton prefix for this game
   prefixCandidates.push(getWinePrefixForGame(gameId));
   prefixCandidates.push(path.join(getWinePrefixForGame(gameId), 'pfx'));
 
-  // 3. Check exact prefix candidates first
+  // Gather ALL existing matching save folders across GameFin prefix, Steam compatdata, and Heroic
+  // and pick the one with the MOST RECENTLY modified save file!
+  const foundDirs = new Set();
   for (const pfx of prefixCandidates) {
     for (const u of userDirs) {
       const candidate = path.join(pfx, 'drive_c', 'users', u, winRel);
-      if (fs.existsSync(candidate)) return candidate;
+      if (fs.existsSync(candidate)) foundDirs.add(candidate);
     }
   }
-
-  // 4. Scan all Steam compatdata prefixes & Heroic prefixes for this exact relative save folder
   for (const sa of steamAppsDirs) {
     const compatRoot = path.join(sa, 'compatdata');
     if (!fs.existsSync(compatRoot)) continue;
@@ -469,11 +468,10 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
       for (const ent of fs.readdirSync(compatRoot, { withFileTypes: true })) {
         if (!ent.isDirectory()) continue;
         const candidate = path.join(compatRoot, ent.name, 'pfx', 'drive_c', 'users', 'steamuser', winRel);
-        if (fs.existsSync(candidate)) return candidate;
+        if (fs.existsSync(candidate)) foundDirs.add(candidate);
       }
     } catch {}
   }
-
   const heroicPfxRoot = path.join(home, 'Games', 'Heroic', 'Prefixes');
   if (fs.existsSync(heroicPfxRoot)) {
     try {
@@ -481,12 +479,25 @@ function findProtonSavePathOnLinux(rawHint, gameId, entry = {}) {
         if (!ent.isDirectory()) continue;
         for (const u of userDirs) {
           const c1 = path.join(heroicPfxRoot, ent.name, 'pfx', 'drive_c', 'users', u, winRel);
-          if (fs.existsSync(c1)) return c1;
+          if (fs.existsSync(c1)) foundDirs.add(c1);
           const c2 = path.join(heroicPfxRoot, ent.name, 'drive_c', 'users', u, winRel);
-          if (fs.existsSync(c2)) return c2;
+          if (fs.existsSync(c2)) foundDirs.add(c2);
         }
       }
     } catch {}
+  }
+
+  if (foundDirs.size > 0) {
+    let bestDir = '';
+    let bestMtime = -1;
+    for (const d of foundDirs) {
+      const fp = fingerprintLocalSave(d);
+      if (fp.exists && fp.latestMtimeMs > bestMtime) {
+        bestMtime = fp.latestMtimeMs;
+        bestDir = d;
+      }
+    }
+    return bestDir || Array.from(foundDirs)[0];
   }
 
   // Fallback: if Steam AppID is known, return its Proton path even if not created yet
@@ -723,6 +734,16 @@ async function resolveSavePathForGame(gameId, explicitPath, gameObj = null) {
     if (process.env.STEAM_COMPAT_DATA_PATH) {
       const activeSteamSave = findProtonSavePathOnLinux(rawHint, gameId, entry);
       if (activeSteamSave) return activeSteamSave;
+    }
+
+    // On Bazzite/Linux, if rawHint is a Windows %VAR% or a cached Wine/Proton drive_c path,
+    // scan ALL Proton/Wine prefixes and pick the one with the most recently modified save!
+    if (process.platform === 'linux' && (/^%[A-Za-z_]+%/.test(rawHint) || /\/drive_c\/users\//i.test(rawHint))) {
+      const newestProton = findProtonSavePathOnLinux(rawHint, gameId, {
+        ...entry,
+        storeId: entry.storeId || detectSteamAppIdFromPath(entry.exe || gameDir),
+      });
+      if (newestProton && fs.existsSync(newestProton)) return newestProton;
     }
 
     const nativeExpanded = expandSavePath(rawHint, gameDir);
@@ -1711,7 +1732,11 @@ async function cmdSavePull() {
     process.exit(1);
   }
 
-  await pullSave(gameId, resolvedTarget, { requestedId: getFlag('save-id', '') });
+  await pullSave(gameId, resolvedTarget, {
+    requestedId: getFlag('save-id', ''),
+    silentIfEmpty: true,
+    conflictPolicy: getFlag('conflict', 'cloud'),
+  });
 }
 
 async function cmdDiscover() {

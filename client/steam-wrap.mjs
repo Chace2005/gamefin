@@ -75,6 +75,53 @@ function resolveGameId(rawArg) {
   return '';
 }
 
+function resolveSteamCompatDataPath(cmdParts) {
+  const fromEnv = String(process.env.STEAM_COMPAT_DATA_PATH || '').trim();
+  if (fromEnv && fs.existsSync(fromEnv)) return fromEnv;
+
+  // Extract AppId from Steam's `reaper SteamLaunch AppId=123456 -- ...` or env vars
+  let appId = '';
+  for (const part of cmdParts || []) {
+    const m = String(part || '').match(/^AppId=(\d+)$/i);
+    if (m) { appId = m[1]; break; }
+  }
+  if (!appId) {
+    const envId = String(process.env.SteamAppId || process.env.STEAM_APPID || process.env.SteamGameId || '').trim();
+    if (/^\d+$/.test(envId)) appId = envId;
+  }
+  if (!appId) return '';
+
+  const home = os.homedir();
+  const steamRoots = [
+    path.join(home, '.local', 'share', 'Steam'),
+    path.join(home, '.steam', 'steam'),
+    path.join(home, '.var', 'app', 'com.valvesoftware.Steam', '.local', 'share', 'Steam'),
+  ];
+  const steamAppsDirs = new Set();
+  for (const r of steamRoots) {
+    const sa = path.join(r, 'steamapps');
+    if (fs.existsSync(sa)) {
+      steamAppsDirs.add(sa);
+      const vdf = path.join(sa, 'libraryfolders.vdf');
+      if (fs.existsSync(vdf)) {
+        try {
+          for (const m of fs.readFileSync(vdf, 'utf8').matchAll(/"path"\s+"([^"]+)"/g)) {
+            const extraSa = path.join(m[1], 'steamapps');
+            if (fs.existsSync(extraSa)) steamAppsDirs.add(extraSa);
+          }
+        } catch {}
+      }
+    }
+  }
+  for (const sa of steamAppsDirs) {
+    const cand = path.join(sa, 'compatdata', appId);
+    if (fs.existsSync(cand)) return cand;
+  }
+  // If prefix doesn't exist yet (very first launch), return default Steam compatdata path
+  const firstSa = Array.from(steamAppsDirs)[0];
+  return firstSa ? path.join(firstSa, 'compatdata', appId) : '';
+}
+
 async function main() {
   const argv = process.argv.slice(2);
   const sepIdx = argv.indexOf('--');
@@ -101,7 +148,11 @@ async function main() {
   const reg = readJson(REGISTRY_PATH, {});
   const gameTitle = (gameId && reg[gameId]?.title) || (gameId ? `Juego #${gameId}` : path.basename(cmdParts[0]));
 
-  log(`START gameId=${gameId || 'none'} title="${gameTitle}" server=${serverUrl || 'offline'} compat=${process.env.STEAM_COMPAT_DATA_PATH || 'none'} cmd=${cmdParts.join(' ')}`);
+  const compatPath = resolveSteamCompatDataPath(cmdParts);
+  const wrapEnv = { ...process.env };
+  if (compatPath) wrapEnv.STEAM_COMPAT_DATA_PATH = compatPath;
+
+  log(`START gameId=${gameId || 'none'} title="${gameTitle}" server=${serverUrl || 'offline'} compat=${compatPath || 'none'} cmd=${cmdParts.join(' ')}`);
 
   // 1. Pre-launch Cloud Save Pull (never blocks game if offline/timeout)
   if (gameId && serverUrl) {
@@ -109,9 +160,9 @@ async function main() {
       const pullRes = spawnSync(
         process.execPath,
         [CLIENT_SCRIPT, 'save-pull', gameId, '--server', serverUrl, '--conflict', 'cloud'],
-        { encoding: 'utf8', timeout: 15000, env: process.env }
+        { encoding: 'utf8', timeout: 15000, env: wrapEnv }
       );
-      log(`PULL exit=${pullRes.status} out=${(pullRes.stdout || '').trim().slice(-300)}`);
+      log(`PULL exit=${pullRes.status} out=${(pullRes.stdout || '').trim().slice(-300)} err=${(pullRes.stderr || '').trim().slice(-200)}`);
     } catch (err) {
       log(`PULL error=${err.message}`);
     }
@@ -129,6 +180,10 @@ async function main() {
   const elapsedSec = Math.max(1, Math.round((Date.now() - startMs) / 1000));
   log(`EXIT code=${runRes.status ?? 0} elapsed=${elapsedSec}s`);
 
+  // Re-resolve compatPath after game exits (in case Steam created compatdata during this first run)
+  const postCompat = resolveSteamCompatDataPath(cmdParts);
+  if (postCompat) wrapEnv.STEAM_COMPAT_DATA_PATH = postCompat;
+
   // 3. Post-exit Cloud Save Push + Playtime
   if (gameId && serverUrl) {
     try {
@@ -142,11 +197,11 @@ async function main() {
       const pushRes = spawnSync(
         process.execPath,
         [CLIENT_SCRIPT, 'save-push', gameId, '--server', serverUrl],
-        { encoding: 'utf8', timeout: 45000, env: process.env }
+        { encoding: 'utf8', timeout: 45000, env: wrapEnv }
       );
       const out = (pushRes.stdout || '').trim();
       const errOut = (pushRes.stderr || '').trim();
-      log(`PUSH exit=${pushRes.status} out=${out.slice(-300)} err=${errOut.slice(-200)}`);
+      log(`PUSH exit=${pushRes.status} compat=${postCompat || 'none'} out=${out.slice(-300)} err=${errOut.slice(-200)}`);
       if (pushRes.status === 0) {
         notify('GameFin Cloud Saves', `✓ Partida de ${gameTitle} guardada en la nube`);
       } else {
