@@ -7,7 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { analyzeGameDependencies } from '../client/deps-analyzer.mjs';
-import { detectSaveConflict, expandSavePath } from '../client/save-sync.mjs';
+import {
+  detectSaveConflict,
+  expandSavePath,
+  extractVersionTag,
+  isMachineConfigFile,
+  listPendingSaves,
+  pruneLocalSaveBackups,
+  removePendingSave,
+} from '../client/save-sync.mjs';
 import {
   addShortcutToSteam,
   applySteamLaunchOptions,
@@ -29,7 +37,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.12';
+const LAUNCHER_VERSION = '0.11.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -731,6 +739,20 @@ const HTML_UI = `<!doctype html>
       color: #022c22;
       border-color: rgba(167, 243, 208, 0.65);
     }
+    .tile-update-badge {
+      position: absolute;
+      top: 10px;
+      left: 10px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      background: linear-gradient(135deg, #f59e0b, #10b981);
+      color: #022c22;
+      border: 1px solid rgba(255, 255, 255, 0.55);
+      box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+      letter-spacing: .02em;
+    }
 
     .tile-download-bar {
       position: absolute;
@@ -1030,6 +1052,7 @@ const HTML_UI = `<!doctype html>
       </div>
 
       <div class="status-bar">
+        <button id="pendingSyncBtn" class="tb-pill" style="display:none;background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.55);color:#fde68a;font-weight:700" onclick="flushPendingSaves(true)" title="Partidas guardadas offline esperando subir a la nube">☁ 0 pendientes</button>
         <button id="updateBadgeBtn" class="tb-pill" style="display:none;background:linear-gradient(135deg,#059669,#00a4dc);color:#fff;font-weight:700" onclick="openModal('serverModal')" title="Nueva actualización de GameFin Duo disponible">⬆ Actualizar</button>
         <span id="tabletBattery" class="battery-box" style="display:none"></span>
         <span class="status-chip" title="Conexión en Red Local (LAN)">
@@ -1478,9 +1501,10 @@ const HTML_UI = `<!doctype html>
         <div style="display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:10px;border-top:1px solid var(--hyb-separator)">
           <span style="font-size:12px;color:var(--hyb-muted)">📁 Carpeta donde instalar (se crea subcarpeta del juego):</span>
           <div class="field-row">
-            <input id="confirmInstallDirInput" type="text" placeholder="Ej: D:\Juegos o ~/GameFinGames" />
+            <input id="confirmInstallDirInput" type="text" placeholder="Ej: D:\Juegos o ~/GameFinGames" oninput="scheduleCheckConfirmDiskSpace()" onchange="checkConfirmDiskSpace()" />
             <button class="action-btn sec" onclick="browseConfirmInstallDir()">📂 Elegir...</button>
           </div>
+          <div id="confirmDiskSpaceMsg" style="font-size:12px;color:var(--hyb-muted);margin-top:2px"></div>
           <label style="font-size:12px;color:var(--hyb-muted);display:flex;gap:6px;align-items:center;cursor:pointer">
             <input id="confirmSaveDefaultDir" type="checkbox" checked /> Recordar como carpeta predeterminada
           </label>
@@ -1506,6 +1530,7 @@ const HTML_UI = `<!doctype html>
         <div class="field-row" style="flex-wrap:wrap">
           <button class="action-btn sec" onclick="moveOptionGame(-1)">◀ Mover izquierda</button>
           <button class="action-btn sec" onclick="moveOptionGame(1)">Mover derecha ▶</button>
+          <button id="optUpdateGameBtn" class="action-btn" style="display:none;background:linear-gradient(135deg,#f59e0b,#10b981);color:#022c22;font-weight:700" onclick="updateOptionGameVersion()">⬆ Actualizar versión</button>
           <button id="optStreamBtn" class="action-btn sec" onclick="closeModals();streamFocusedGame()">🌙 Stream (Moonlight)</button>
           <button id="optUninstallBtn" class="action-btn sec" style="color:#fca5a5" onclick="closeModals();uninstallFocused()">🗑 Desinstalar local</button>
         </div>
@@ -1555,11 +1580,13 @@ const HTML_UI = `<!doctype html>
           </div>
           <div style="border-top:1px solid var(--hyb-separator);padding-top:10px;display:flex;flex-direction:column;gap:8px">
             <strong style="font-size:13px;color:var(--hyb-cyan)">💾 Partidas Guardadas (Auto-detección Proton / Steam / Windows)</strong>
-            <div class="field-row">
+            <div class="field-row" style="flex-wrap:wrap">
               <input id="optSavePathInput" type="text" placeholder="Ruta de saves (vacío = autodetección automática en Proton/Steam/PC)" />
               <button class="action-btn sec" onclick="closeModals();runAction('save-push', optionGameId)">⬆ Subir save ahora</button>
               <button class="action-btn sec" onclick="closeModals();runAction('save-pull', optionGameId)">⬇ Bajar save</button>
+              <button class="action-btn sec" onclick="toggleLocalBackupsList()" title="Ver y restaurar los últimos 5 respaldos locales automáticos">🕒 Respaldos locales</button>
             </div>
+            <div id="optLocalBackupsList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)"></div>
             <div style="display:flex;flex-direction:column;gap:5px;padding-top:4px">
               <span style="font-size:11px;color:var(--hyb-muted)">⚡ Parámetro para Steam (guarda en segundo plano al jugar desde Steam / Gaming Mode):</span>
               <div class="field-row">
@@ -1891,8 +1918,51 @@ const HTML_UI = `<!doctype html>
       if (msg) msg.textContent = '✓ Carpeta predeterminada guardada: ' + state.installDir;
     }
 
+    let diskSpaceTimer = null;
+    function scheduleCheckConfirmDiskSpace() {
+      if (diskSpaceTimer) clearTimeout(diskSpaceTimer);
+      diskSpaceTimer = setTimeout(() => { checkConfirmDiskSpace(); }, 250);
+    }
+
+    async function checkConfirmDiskSpace() {
+      const msgEl = document.getElementById('confirmDiskSpaceMsg');
+      if (!msgEl || !pendingInstallGame) return;
+      const dirEl = document.getElementById('confirmInstallDirInput');
+      const targetDir = (dirEl ? dirEl.value.trim() : '') || state.installDir || '';
+      msgEl.style.color = 'var(--hyb-muted)';
+      msgEl.textContent = '💾 Verificando espacio libre en disco...';
+      try {
+        const res = await api('/launcher/api/disk-space?dir=' + encodeURIComponent(targetDir));
+        if (!res.ok) {
+          msgEl.textContent = '';
+          return;
+        }
+        const gameBytes = Number(pendingInstallGame.size_bytes || 0);
+        const rawPath = String(pendingInstallGame.rel_path || pendingInstallGame.abs_path || '').toLowerCase();
+        const isArchive = /\\.(zip|7z|rar)$/i.test(rawPath);
+        const factor = isArchive ? 2.1 : 1.1;
+        const neededBytes = Math.round(gameBytes * factor);
+        const freeBytes = Number(res.freeBytes || 0);
+        if (gameBytes > 0 && freeBytes < neededBytes) {
+          msgEl.style.color = '#f87171';
+          msgEl.textContent =
+            '⚠ Espacio insuficiente: libre ' + fmtBytes(freeBytes) +
+            ' — se recomiendan ~' + fmtBytes(neededBytes) +
+            (isArchive ? ' (descarga + descompresión .zip)' : '') + '. Elegí otro disco o liberá espacio.';
+        } else {
+          msgEl.style.color = '#34d399';
+          msgEl.textContent =
+            '✓ Espacio libre: ' + fmtBytes(freeBytes) +
+            (neededBytes > 0 ? ' (requiere ~' + fmtBytes(neededBytes) + ')' : '');
+        }
+      } catch {
+        msgEl.textContent = '';
+      }
+    }
+
     async function browseConfirmInstallDir() {
       await pickFolderInto('confirmInstallDirInput', null);
+      checkConfirmDiskSpace();
     }
 
     async function browseMoveTargetDir() {
@@ -2252,13 +2322,57 @@ const HTML_UI = `<!doctype html>
         } else {
           batEl.style.display = 'none';
         }
+        refreshPendingSavesUi(true);
       } catch {
         document.getElementById('onlineDot').classList.add('offline');
         document.getElementById('serverUrlLabel').textContent = 'Sin conexión — tocá para configurar';
+        refreshPendingSavesUi(false);
       }
       applyFilterAndSort();
       renderCarousel();
       renderDownloadBanner();
+    }
+
+    let autoFlushTriggered = false;
+    async function refreshPendingSavesUi(isOnline) {
+      const btn = document.getElementById('pendingSyncBtn');
+      if (!btn) return;
+      try {
+        const res = await api('/launcher/api/pending-sync');
+        const items = res.items || [];
+        if (items.length > 0) {
+          btn.style.display = 'inline-flex';
+          btn.textContent = '☁ ' + items.length + (items.length === 1 ? ' save pendiente' : ' saves pendientes');
+          if (isOnline && !autoFlushTriggered) {
+            autoFlushTriggered = true;
+            flushPendingSaves(false);
+          }
+        } else {
+          btn.style.display = 'none';
+        }
+      } catch {
+        btn.style.display = 'none';
+      }
+    }
+
+    async function flushPendingSaves(showModal) {
+      const btn = document.getElementById('pendingSyncBtn');
+      if (btn) btn.textContent = '☁ Sincronizando...';
+      try {
+        const res = await api('/launcher/api/pending-sync/flush', { method: 'POST' });
+        if (res.task) {
+          state.activeTask = res.task;
+          if (showModal) {
+            document.getElementById('taskTitle').textContent = '☁ Subiendo partidas pendientes...';
+            openModal('taskModal');
+          }
+          pollTask();
+        } else {
+          refreshPendingSavesUi(false);
+        }
+      } catch {
+        refreshPendingSavesUi(false);
+      }
     }
 
     let lastBgUrl = '';
@@ -2360,6 +2474,40 @@ const HTML_UI = `<!doctype html>
         String(state.activeTask.gameId) === String(gameId);
     }
 
+    function extractVersionTagUi(raw) {
+      const s = String(raw || '');
+      const m = s.match(/\\[\\s*v?(\\d+(?:\\.\\d+){0,3}[a-z0-9._-]*)\\s*\\]|\\(\\s*v(\\d+(?:\\.\\d+){0,3}[a-z0-9._-]*)\\s*\\)/i);
+      if (!m) return '';
+      const val = (m[1] || m[2] || '').trim();
+      return val ? ('v' + val.replace(/^v/i, '')) : '';
+    }
+
+    function compareVersionTagsUi(a, b) {
+      const pa = String(a || '').replace(/^v/i, '').split(/[._-]+/).map((x) => (/^\\d+$/.test(x) ? Number(x) : x));
+      const pb = String(b || '').replace(/^v/i, '').split(/[._-]+/).map((x) => (/^\\d+$/.test(x) ? Number(x) : x));
+      const len = Math.max(pa.length, pb.length);
+      for (let i = 0; i < len; i++) {
+        const va = pa[i] ?? 0;
+        const vb = pb[i] ?? 0;
+        if (typeof va === 'number' && typeof vb === 'number') {
+          if (va !== vb) return va - vb;
+        } else {
+          const cmp = String(va).localeCompare(String(vb), undefined, { numeric: true, sensitivity: 'base' });
+          if (cmp !== 0) return cmp;
+        }
+      }
+      return 0;
+    }
+
+    function getGameUpdateVersion(g, instEntry) {
+      if (!g || !instEntry) return '';
+      const srvVer = extractVersionTagUi(g.rel_path || g.abs_path || g.title || '');
+      const instVer = instEntry.installedVersion || extractVersionTagUi(instEntry.dir || '');
+      if (!srvVer) return '';
+      if (!instVer) return '';
+      return compareVersionTagsUi(srvVer, instVer) > 0 ? srvVer : '';
+    }
+
     function renderCarousel() {
       const row = document.getElementById('carousel');
       syncToolbarUi();
@@ -2374,10 +2522,12 @@ const HTML_UI = `<!doctype html>
 
       const tilesHtml = state.games.map((g, idx) => {
         const isSel = idx === state.selectedIndex;
-        const isInst = Boolean(state.installed[String(g.id)]);
+        const instEntry = state.installed[String(g.id)] || null;
+        const isInst = Boolean(instEntry);
         const otherPcs = state.otherDevices[String(g.id)] || [];
         const cover = coverUrlOf(g);
         const dl = isGameDownloading(g.id);
+        const updVer = !dl ? getGameUpdateVersion(g, instEntry) : '';
         const pillClass = dl ? 'downloading' : isInst ? 'installed' : otherPcs.length ? 'other-pc' : '';
         const pillText = dl
           ? (state.activeTask.status === 'paused' ? '⏸ ' : '⬇ ') + (state.activeTask.percent || 0) + '%'
@@ -2401,6 +2551,7 @@ const HTML_UI = `<!doctype html>
                onmouseenter="if(dragFromIdx==null && Number(this.dataset.idx)!==state.selectedIndex)selectIndex(Number(this.dataset.idx))">
             <div class="tile-inner">
               \${cover ? \`<img src="\${cover}" loading="lazy" alt="" draggable="false" />\` : \`<div class="tile-fallback">\${escHtml(g.title)}</div>\`}
+              \${updVer ? \`<span class="tile-update-badge" title="Nueva versión disponible en el servidor">⬆ \${escHtml(updVer)}</span>\` : ''}
               <span class="tile-pill \${pillClass}">\${pillText}</span>
               \${dl ? \`
                 <div class="tile-download-bar">
@@ -2495,6 +2646,7 @@ const HTML_UI = `<!doctype html>
         const dirEl = document.getElementById('confirmInstallDirInput');
         if (dirEl) dirEl.value = state.installDir || '';
         openModal('installConfirmModal');
+        checkConfirmDiskSpace();
         return;
       }
 
@@ -2754,11 +2906,27 @@ const HTML_UI = `<!doctype html>
       if (swEl) swEl.value = '~/.local/bin/gamefin-steam-wrap ' + g.id + ' -- %command%';
       document.getElementById('optSaveMsg').textContent = '';
       document.getElementById('optUninstallBtn').style.display = isInst ? 'inline-flex' : 'none';
+      const updBtn = document.getElementById('optUpdateGameBtn');
+      const updVer = getGameUpdateVersion(g, instEntry);
+      if (updBtn) {
+        if (updVer) {
+          updBtn.style.display = 'inline-flex';
+          updBtn.textContent = '⬆ Actualizar a ' + updVer;
+        } else {
+          updBtn.style.display = 'none';
+        }
+      }
+      const bakBox = document.getElementById('optLocalBackupsList');
+      if (bakBox) {
+        bakBox.style.display = 'none';
+        bakBox.innerHTML = '';
+      }
       const locSec = document.getElementById('optInstallLocationSection');
       if (locSec) {
         locSec.style.display = isInst && instEntry?.dir ? 'flex' : 'none';
         if (isInst && instEntry?.dir) {
-          document.getElementById('optCurrentInstallPath').textContent = '📁 Ubicación actual: ' + instEntry.dir;
+          const verTxt = instEntry.installedVersion ? (' • Versión instalada: ' + instEntry.installedVersion) : '';
+          document.getElementById('optCurrentInstallPath').textContent = '📁 Ubicación actual: ' + instEntry.dir + verTxt;
           document.getElementById('optMoveTargetInput').value = state.installDir || '';
           document.getElementById('optMoveMsg').textContent =
             instEntry.store === 'Steam'
@@ -2770,18 +2938,92 @@ const HTML_UI = `<!doctype html>
       openModal('gameOptionsModal');
     }
 
+    function updateOptionGameVersion() {
+      if (!optionGameId) return;
+      const g = (state.allGames || []).find((x) => String(x.id) === String(optionGameId));
+      const inst = state.installed[String(optionGameId)];
+      if (!g) return;
+      const updVer = getGameUpdateVersion(g, inst);
+      if (!confirm('¿Descargar e instalar la actualización ' + (updVer || '') + ' de "' + g.title + '" desde el servidor?\\n(Tus partidas guardadas NO se borran)')) return;
+      const destDir = inst?.dir ? inst.dir.replace(/[\\\\/][^\\\\/]+$/, '') : (state.installDir || '');
+      closeModals();
+      runAction('install', g.id, 'cloud', { destDir, saveDefaultDir: false });
+    }
+
+    async function toggleLocalBackupsList() {
+      if (!optionGameId) return;
+      const box = document.getElementById('optLocalBackupsList');
+      if (!box) return;
+      if (box.style.display === 'flex') {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'flex';
+      box.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">Buscando respaldos locales (.gamefin-bak-*)...</span>';
+      try {
+        const res = await api('/launcher/api/local-backups/' + optionGameId);
+        const list = res.backups || [];
+        window._optLocalBackups = list;
+        if (!list.length) {
+          box.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">No hay respaldos locales todavía (se crean automáticamente cada vez que GameFin baja un save de la nube).</span>';
+          return;
+        }
+        box.innerHTML = list.map((b, i) => {
+          const dt = b.mtimeMs ? new Date(b.mtimeMs).toLocaleString() : b.name;
+          return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(255,255,255,0.04)">' +
+            '<div style="min-width:0;font-size:12px">' +
+              '<strong>🕒 ' + escHtml(dt) + '</strong>' +
+              '<div style="font-size:11px;color:var(--hyb-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                escHtml(b.name) + ' • ' + fmtBytes(b.sizeBytes || 0) +
+              '</div>' +
+            '</div>' +
+            '<button class="action-btn sec" style="padding:5px 10px;font-size:12px;white-space:nowrap" onclick="restoreLocalBackup(' + i + ')">↩ Restaurar</button>' +
+          '</div>';
+        }).join('');
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:12px;color:#f87171">✖ Error: ' + escHtml(err.message) + '</span>';
+      }
+    }
+
+    async function restoreLocalBackup(idx) {
+      const list = window._optLocalBackups || [];
+      const item = list[idx];
+      if (!item) return;
+      const dt = item.mtimeMs ? new Date(item.mtimeMs).toLocaleString() : item.name;
+      if (!confirm('¿Restaurar el respaldo local del ' + dt + '?\\nSe guardará una copia de seguridad de tu partida actual antes de sobrescribir.')) return;
+      const msg = document.getElementById('optSaveMsg');
+      if (msg) msg.textContent = '↩ Restaurando respaldo local...';
+      try {
+        const res = await api('/launcher/api/local-backups/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ backupPath: item.path, targetDir: item.targetDir }),
+        });
+        if (res.error) {
+          if (msg) msg.textContent = '✖ ' + res.error;
+        } else {
+          if (msg) msg.textContent = '✓ Respaldo restaurado (' + (res.restoredFiles || 0) + ' archivos). Ya podés abrir el juego.';
+          document.getElementById('optLocalBackupsList').style.display = 'none';
+        }
+      } catch (err) {
+        if (msg) msg.textContent = '✖ ' + err.message;
+      }
+    }
+
     async function loadInstallExtras(gameId, baseDir) {
       const bar = document.getElementById('optExtrasBar');
       if (!bar) return;
       window._optExtrasPaths = { root: baseDir };
       bar.innerHTML =
         '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>' +
-        '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>';
+        '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>' +
+        '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>';
       try {
         const res = await api('/launcher/api/install-extras/' + gameId);
         const btns = [
           '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>',
           '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>',
+          '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>',
         ];
         const isos = res.isos || [];
         if (isos.length > 0) {
@@ -2802,6 +3044,45 @@ const HTML_UI = `<!doctype html>
         });
         bar.innerHTML = btns.join('');
       } catch {}
+    }
+
+    async function uploadZipToServerUi() {
+      const msg = document.getElementById('optMoveMsg');
+      try {
+        const libsRes = await api('/launcher/api/libraries');
+        const libs = libsRes.libraries || [];
+        if (!libs.length) {
+          if (msg) msg.textContent = '✖ No se encontraron bibliotecas en el servidor. Agregá una carpeta primero en la app de la tablet.';
+          return;
+        }
+        const defaultZip = window._lastPackedZipPath || '';
+        const zipPath = prompt('Ruta completa del archivo .zip a enviar por Wi-Fi al servidor GameFin:', defaultZip);
+        if (!zipPath || !zipPath.trim()) return;
+        let libId = libs[0].id;
+        if (libs.length > 1) {
+          const choices = libs.map((l, i) => (i + 1) + '. ' + l.name + ' (' + l.path + ')').join('\\n');
+          const pickedIdx = prompt('Elegí el número de biblioteca destino en el servidor:\\n' + choices, '1');
+          if (!pickedIdx) return;
+          const idxNum = Number(pickedIdx) - 1;
+          if (libs[idxNum]) libId = libs[idxNum].id;
+        }
+        const res = await api('/launcher/api/upload-zip', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ zipPath: zipPath.trim(), libraryId: libId }),
+        });
+        if (res.error) {
+          if (msg) msg.textContent = '✖ ' + res.error;
+          return;
+        }
+        state.activeTask = res.task;
+        document.getElementById('taskTitle').textContent = '📡 Enviando .zip al servidor por Wi-Fi...';
+        closeModals();
+        openModal('taskModal');
+        pollTask();
+      } catch (err) {
+        if (msg) msg.textContent = '✖ ' + err.message;
+      }
     }
 
     async function packInstalledGameZip() {
@@ -4113,6 +4394,339 @@ function startSelfUpdateTask(downloadUrl, latestVersion, assetName) {
   return { task };
 }
 
+function getDiskSpaceInfo(rawDir) {
+  let target = String(rawDir || '').trim().replace(/^["']+|["']+$/g, '');
+  target = target ? path.resolve(target.replace(/^~(?=$|[\\/])/, os.homedir())) : getDefaultInstallDir();
+  let cur = target;
+  for (let i = 0; i < 20; i++) {
+    if (fs.existsSync(cur)) break;
+    const parent = path.dirname(cur);
+    if (!parent || parent === cur) break;
+    cur = parent;
+  }
+  if (!fs.existsSync(cur)) return { ok: false, error: 'Carpeta no encontrada' };
+  const st = fs.statfsSync(cur);
+  const bsize = Number(st.bsize || 4096);
+  const freeBytes = Number(st.bavail ?? st.bfree ?? 0) * bsize;
+  const totalBytes = Number(st.blocks ?? 0) * bsize;
+  return { ok: true, path: cur, freeBytes, totalBytes };
+}
+
+function startPendingSyncFlushTask() {
+  const pendingMap = listPendingSaves();
+  const items = Object.values(pendingMap);
+  if (!items.length) return { ok: true, count: 0 };
+
+  const taskId = `flush_pending_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'save-push',
+    gameId: 'pending',
+    argsList: [],
+    status: 'running',
+    logs: [`☁ Subiendo ${items.length} partida(s) guardada(s) offline...`],
+    exitCode: null,
+    percent: 1,
+    downloadedText: `0/${items.length}`,
+    totalText: `${items.length} saves`,
+    startedAt: Date.now(),
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) {
+        task.status = 'error';
+        task.exitCode = 1;
+        task.logs.push('✖ El servidor GameFin sigue sin conexión.');
+        return;
+      }
+      let okCount = 0;
+      for (let i = 0; i < items.length; i++) {
+        const it = items[i];
+        task.logs.push(`⬆ [${i + 1}/${items.length}] ${it.title || 'Juego #' + it.gameId}...`);
+        const args = [CLIENT_SCRIPT, 'save-push', String(it.gameId)];
+        if (it.saveDir) args.push(it.saveDir);
+        args.push('--server', route.url, '--notes', 'Auto-sync diferido (offline -> online)');
+        const env = { ...process.env };
+        if (it.compatPath) env.STEAM_COMPAT_DATA_PATH = it.compatPath;
+        const code = await new Promise((resolve) => {
+          const child = spawn(process.execPath, args, { env });
+          child.stdout.on('data', (d) => {
+            const line = d.toString().trim();
+            if (line) task.logs.push(line);
+          });
+          child.stderr.on('data', (d) => {
+            const line = d.toString().trim();
+            if (line) task.logs.push(line);
+          });
+          child.on('close', (c) => resolve(c ?? 1));
+          child.on('error', () => resolve(1));
+        });
+        if (code === 0) {
+          removePendingSave(it.gameId);
+          okCount++;
+        } else {
+          task.logs.push(`⚠ Falló la subida de ${it.title || it.gameId}; seguirá en cola.`);
+        }
+        task.percent = Math.round(((i + 1) / items.length) * 100);
+        task.downloadedText = `${okCount}/${items.length}`;
+      }
+      task.status = okCount > 0 ? 'done' : 'error';
+      task.exitCode = okCount > 0 ? 0 : 1;
+      task.logs.push(`✓ Sincronización diferida terminada (${okCount}/${items.length}).`);
+    } catch (err) {
+      task.status = 'error';
+      task.exitCode = 1;
+      task.logs.push(`✖ Error: ${err.message}`);
+    }
+  })();
+
+  return { ok: true, task };
+}
+
+function dirSizeBytesSync(dir) {
+  let total = 0;
+  const walk = (d) => {
+    try {
+      for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+        const full = path.join(d, ent.name);
+        if (ent.isDirectory()) walk(full);
+        else if (ent.isFile()) {
+          try { total += fs.statSync(full).size; } catch {}
+        }
+      }
+    } catch {}
+  };
+  walk(dir);
+  return total;
+}
+
+function findLocalBackupsForGame(gameId, serverSaveHint = '') {
+  const entry = readJson(REGISTRY_PATH, {})[String(gameId)] || null;
+  const rawHints = new Set();
+  if (entry?.savePath) rawHints.add(entry.savePath);
+  if (serverSaveHint) rawHints.add(serverSaveHint);
+
+  const candidateTargets = new Set();
+  for (const raw of rawHints) {
+    const expanded = expandSavePath(raw, entry?.dir || '');
+    if (expanded && !/%[A-Za-z_]+%/.test(expanded)) {
+      candidateTargets.add(path.resolve(expanded));
+    }
+    // On Linux/Bazzite, also check Wine/Proton prefixes for Windows env-var save hints
+    if (process.platform === 'linux' && /%(APPDATA|LOCALAPPDATA|USERPROFILE)%/i.test(raw)) {
+      const m = raw.match(/^%(APPDATA|LOCALAPPDATA|USERPROFILE)%[\\/]*(.*)$/i);
+      if (m) {
+        const envKey = m[1].toUpperCase();
+        const sub = m[2].replace(/\\/g, '/');
+        const relInUser = envKey === 'APPDATA'
+          ? path.join('AppData', 'Roaming', sub)
+          : envKey === 'LOCALAPPDATA'
+          ? path.join('AppData', 'Local', sub)
+          : sub;
+        const prefixRoots = [
+          path.join(os.homedir(), '.gamefin', 'wine-prefixes', `game_${gameId}`),
+          path.join(os.homedir(), '.gamefin', 'wine-prefixes', `game_${gameId}`, 'pfx'),
+        ];
+        const compatBase = path.join(os.homedir(), '.local', 'share', 'Steam', 'steamapps', 'compatdata');
+        if (fs.existsSync(compatBase)) {
+          try {
+            for (const c of fs.readdirSync(compatBase)) {
+              prefixRoots.push(path.join(compatBase, c, 'pfx'));
+            }
+          } catch {}
+        }
+        for (const pfx of prefixRoots) {
+          const usersDir = path.join(pfx, 'drive_c', 'users');
+          if (!fs.existsSync(usersDir)) continue;
+          try {
+            for (const u of fs.readdirSync(usersDir)) {
+              if (u.toLowerCase() === 'public') continue;
+              const cand = path.join(usersDir, u, relInUser);
+              if (fs.existsSync(path.dirname(cand))) candidateTargets.add(path.resolve(cand));
+            }
+          } catch {}
+        }
+      }
+    }
+  }
+
+  const seenPaths = new Set();
+  const backups = [];
+  for (const targetDir of candidateTargets) {
+    const parent = path.dirname(targetDir);
+    const base = path.basename(targetDir);
+    const prefix = `${base}.gamefin-bak-`;
+    if (!fs.existsSync(parent)) continue;
+    try {
+      for (const ent of fs.readdirSync(parent, { withFileTypes: true })) {
+        if (!ent.isDirectory() || !ent.name.startsWith(prefix)) continue;
+        const full = path.join(parent, ent.name);
+        if (seenPaths.has(full)) continue;
+        seenPaths.add(full);
+        const tsNum = Number(ent.name.slice(prefix.length)) || 0;
+        let mtimeMs = tsNum;
+        if (!mtimeMs) {
+          try { mtimeMs = fs.statSync(full).mtimeMs; } catch {}
+        }
+        backups.push({
+          name: ent.name,
+          path: full,
+          targetDir,
+          mtimeMs,
+          sizeBytes: dirSizeBytesSync(full),
+        });
+      }
+    } catch {}
+  }
+  backups.sort((a, b) => (b.mtimeMs || 0) - (a.mtimeMs || 0));
+  return backups;
+}
+
+function restoreLocalBackupDir(backupPath, targetDir) {
+  const src = path.resolve(String(backupPath || ''));
+  const dst = path.resolve(String(targetDir || ''));
+  if (!src || !fs.existsSync(src) || !fs.statSync(src).isDirectory()) {
+    return { error: 'La carpeta de respaldo no existe.' };
+  }
+  if (!path.basename(src).includes('.gamefin-bak-')) {
+    return { error: 'Ruta de respaldo inválida.' };
+  }
+  if (path.dirname(src) !== path.dirname(dst)) {
+    return { error: 'La carpeta destino no coincide con el respaldo.' };
+  }
+  // Create safety backup of current state before restoring
+  if (fs.existsSync(dst)) {
+    const safetyBak = `${dst}.gamefin-bak-${Date.now()}`;
+    fs.cpSync(dst, safetyBak, { recursive: true });
+    pruneLocalSaveBackups(dst, 5);
+  }
+  fs.mkdirSync(dst, { recursive: true });
+  let restoredFiles = 0;
+  const copyWalk = (curSrc, curDst, relPrefix = '') => {
+    for (const ent of fs.readdirSync(curSrc, { withFileTypes: true })) {
+      const rel = relPrefix ? `${relPrefix}/${ent.name}` : ent.name;
+      const sPath = path.join(curSrc, ent.name);
+      const dPath = path.join(curDst, ent.name);
+      if (ent.isDirectory()) {
+        fs.mkdirSync(dPath, { recursive: true });
+        copyWalk(sPath, dPath, rel);
+      } else if (ent.isFile()) {
+        if (isMachineConfigFile(rel)) continue;
+        fs.mkdirSync(path.dirname(dPath), { recursive: true });
+        fs.copyFileSync(sPath, dPath);
+        restoredFiles++;
+      }
+    }
+  };
+  copyWalk(src, dst);
+  return { ok: true, restoredFiles, targetDir: dst };
+}
+
+function startUploadZipTask(rawZipPath, libraryId) {
+  const resolvedZip = path.resolve(String(rawZipPath || '').trim().replace(/^["']+|["']+$/g, '').replace(/^~(?=$|[\\/])/, os.homedir()));
+  if (!resolvedZip || !fs.existsSync(resolvedZip)) {
+    return { error: `No se encontró el archivo: ${resolvedZip}` };
+  }
+  const st = fs.statSync(resolvedZip);
+  if (!st.isFile()) return { error: 'La ruta indicada no es un archivo.' };
+  const filename = path.basename(resolvedZip);
+  const totalBytes = st.size;
+
+  const taskId = `upload_zip_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'upload-zip',
+    gameId: String(libraryId || 'lib'),
+    argsList: [],
+    status: 'running',
+    logs: [
+      `📡 Enviando ${filename} (${fmtBytesNode(totalBytes)}) al servidor GameFin...`,
+    ],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '0 B',
+    totalText: fmtBytesNode(totalBytes),
+    startedAt: Date.now(),
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) {
+        task.status = 'error';
+        task.exitCode = 1;
+        task.logs.push('✖ No hay servidor GameFin conectado.');
+        return;
+      }
+      const targetUrl = new URL(`/api/libraries/${encodeURIComponent(String(libraryId))}/upload-game?filename=${encodeURIComponent(filename)}`, route.url);
+      task.logs.push(`🎯 Destino: ${targetUrl.origin}${targetUrl.pathname}`);
+
+      await new Promise((resolve, reject) => {
+        const reqOut = http.request(
+          targetUrl,
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(totalBytes),
+              'X-GameFin-Filename': encodeURIComponent(filename),
+            },
+          },
+          (resIn) => {
+            let body = '';
+            resIn.on('data', (c) => { body += c.toString('utf8'); });
+            resIn.on('end', () => {
+              if (resIn.statusCode >= 200 && resIn.statusCode < 300) {
+                task.logs.push(`✓ Servidor recibió el archivo (${resIn.statusCode}) y actualizó la biblioteca.`);
+                resolve(body);
+              } else {
+                reject(new Error(`HTTP ${resIn.statusCode}: ${body.slice(0, 200)}`));
+              }
+            });
+          }
+        );
+        reqOut.on('error', reject);
+
+        let sentBytes = 0;
+        let lastLogPct = 0;
+        const rs = fs.createReadStream(resolvedZip, { highWaterMark: 1024 * 1024 });
+        rs.on('data', (chunk) => {
+          sentBytes += chunk.length;
+          const pct = totalBytes > 0 ? Math.min(99, Math.round((sentBytes / totalBytes) * 99)) : 50;
+          task.percent = Math.max(1, pct);
+          task.downloadedText = fmtBytesNode(sentBytes);
+          if (pct >= lastLogPct + 10) {
+            lastLogPct = pct;
+            task.logs.push(`Subiendo por Wi-Fi: ${task.downloadedText} / ${task.totalText} (${pct}%)`);
+          }
+        });
+        rs.on('error', (err) => {
+          reqOut.destroy(err);
+          reject(err);
+        });
+        rs.pipe(reqOut);
+      });
+
+      task.percent = 100;
+      task.exitCode = 0;
+      task.status = 'done';
+      task.logs.push(`✓ ¡Listo! "${filename}" ya está en tu servidor GameFin.`);
+    } catch (err) {
+      task.exitCode = 1;
+      task.status = 'error';
+      task.logs.push(`✖ Error al enviar .zip: ${err.message}`);
+    }
+  })();
+
+  return { ok: true, task };
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, `http://127.0.0.1:${LAUNCHER_PORT}`);
   const json = (data, code = 200) => {
@@ -4160,6 +4774,59 @@ const server = http.createServer(async (req, res) => {
       cfg.installDir = resolved;
       writeJson(CONFIG_PATH, cfg);
       return json({ ok: true, installDir: resolved });
+    }
+    if (url.pathname === '/launcher/api/disk-space' && req.method === 'GET') {
+      const dirParam = url.searchParams.get('dir') || '';
+      try {
+        return json(getDiskSpaceInfo(dirParam));
+      } catch (err) {
+        return json({ ok: false, error: err.message });
+      }
+    }
+    if (url.pathname === '/launcher/api/pending-sync' && req.method === 'GET') {
+      return json({ items: Object.values(listPendingSaves()) });
+    }
+    if (url.pathname === '/launcher/api/pending-sync/flush' && req.method === 'POST') {
+      return json(startPendingSyncFlushTask());
+    }
+    if (url.pathname.startsWith('/launcher/api/local-backups/') && req.method === 'GET') {
+      const id = url.pathname.split('/').pop();
+      let saveHint = '';
+      try {
+        const cfg = readJson(CONFIG_PATH, {});
+        const route = await resolveActiveServer(cfg);
+        if (route.url) {
+          const r = await fetch(`${route.url}/api/games/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(3000) });
+          if (r.ok) {
+            const gData = await r.json();
+            saveHint = gData?.save_path_hint || gData?.game?.save_path_hint || '';
+          }
+        }
+      } catch {}
+      return json({ backups: findLocalBackupsForGame(id, saveHint) });
+    }
+    if (url.pathname === '/launcher/api/local-backups/restore' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = restoreLocalBackupDir(body.backupPath, body.targetDir);
+      return json(r, r.error ? 400 : 200);
+    }
+    if (url.pathname === '/launcher/api/libraries' && req.method === 'GET') {
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor GameFin no conectado', libraries: [] }, 502);
+      try {
+        const r = await fetch(`${route.url}/api/libraries`, { signal: AbortSignal.timeout(5000) });
+        const data = await r.json();
+        return json({ libraries: Array.isArray(data) ? data : (data.libraries || []) });
+      } catch (err) {
+        return json({ error: err.message, libraries: [] }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/upload-zip' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = startUploadZipTask(body.zipPath, body.libraryId);
+      if (r.error) return json({ error: r.error }, 400);
+      return json({ ok: true, task: r.task });
     }
     if (url.pathname === '/launcher/api/browse-fs' && req.method === 'GET') {
       const raw = String(url.searchParams.get('dir') || '').trim().replace(/^["']+|["']+$/g, '');

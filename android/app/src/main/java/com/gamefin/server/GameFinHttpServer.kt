@@ -8,6 +8,7 @@ import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.provider.DocumentsContract
 import io.ktor.http.ContentDisposition
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -27,7 +28,10 @@ import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.partialcontent.PartialContent
 import io.ktor.server.request.path
 import io.ktor.server.request.receiveMultipart
+import io.ktor.server.request.receiveStream
 import io.ktor.server.request.receiveText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import io.ktor.server.response.header
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondFile
@@ -611,6 +615,99 @@ class GameFinHttpServer(
                         call.respondJson(JSONObject().put("result", LibraryScanner.scanLibrary(db, id)))
                     } catch (e: Exception) {
                         call.respondJson(JSONObject().put("error", e.message ?: "Error al escanear"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/libraries/{id}/upload-game") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val lib = db.getLibrary(id)
+                    if (lib == null) {
+                        call.respondJson(JSONObject().put("error", "Biblioteca no encontrada."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val rawName = (call.request.queryParameters["filename"] ?: "").trim()
+                    val safeName = rawName.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+                    if (safeName.isEmpty() || safeName == "." || safeName == "..") {
+                        call.respondJson(JSONObject().put("error", "Nombre de archivo inválido."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val libPath = lib.optString("path", "").trim()
+                    try {
+                        val writtenBytes: Long = withContext(Dispatchers.IO) {
+                            var total = 0L
+                            val buf = ByteArray(64 * 1024)
+                            if (StorageHelper.isContentUri(libPath)) {
+                                val parentUri = Uri.parse(libPath)
+                                val docId = if (DocumentsContract.isDocumentUri(appContext, parentUri)) {
+                                    DocumentsContract.getDocumentId(parentUri)
+                                } else {
+                                    DocumentsContract.getTreeDocumentId(parentUri)
+                                }
+                                val targetParent = DocumentsContract.buildDocumentUriUsingTree(parentUri, docId)
+                                val mime = if (safeName.endsWith(".zip", true)) "application/zip" else "application/octet-stream"
+                                val createdUri = DocumentsContract.createDocument(
+                                    appContext.contentResolver,
+                                    targetParent,
+                                    mime,
+                                    safeName
+                                ) ?: throw IllegalStateException("No se pudo crear el archivo en el disco USB (SAF).")
+                                val outStream = appContext.contentResolver.openOutputStream(createdUri, "w")
+                                    ?: throw IllegalStateException("No se pudo abrir flujo de escritura en SAF.")
+                                call.receiveStream().use { input ->
+                                    outStream.use { out ->
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                            total += n
+                                        }
+                                        out.flush()
+                                    }
+                                }
+                            } else {
+                                val dir = File(libPath)
+                                if (!dir.exists() || !dir.isDirectory) {
+                                    throw IllegalStateException("La carpeta de biblioteca no está accesible: $libPath")
+                                }
+                                val partFile = File(dir, "$safeName.gamefin.part")
+                                val finalFile = File(dir, safeName)
+                                try {
+                                    call.receiveStream().use { input ->
+                                        FileOutputStream(partFile).use { out ->
+                                            while (true) {
+                                                val n = input.read(buf)
+                                                if (n <= 0) break
+                                                out.write(buf, 0, n)
+                                                total += n
+                                            }
+                                            out.flush()
+                                        }
+                                    }
+                                    if (finalFile.exists()) finalFile.delete()
+                                    if (!partFile.renameTo(finalFile)) {
+                                        throw IllegalStateException("No se pudo mover el archivo temporal a $safeName")
+                                    }
+                                } catch (e: Exception) {
+                                    partFile.delete()
+                                    throw e
+                                }
+                            }
+                            total
+                        }
+                        val scanResult = runCatching { LibraryScanner.scanLibrary(db, id) }.getOrNull()
+                        call.respondJson(
+                            JSONObject().apply {
+                                put("ok", true)
+                                put("filename", safeName)
+                                put("size_bytes", writtenBytes)
+                                if (scanResult != null) put("scanResult", scanResult)
+                            }
+                        )
+                    } catch (e: Exception) {
+                        call.respondJson(
+                            JSONObject().put("error", e.message ?: "Error al recibir archivo"),
+                            HttpStatusCode.InternalServerError
+                        )
                     }
                 }
 

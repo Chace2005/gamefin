@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import { getDb } from '../db.js';
 import { scanAllLibraries, scanLibrary } from '../scanner.js';
 
@@ -204,6 +205,42 @@ export default async function librariesRoutes(app) {
       return reply.code(404).send({ error: 'Biblioteca no encontrada.' });
     }
     return { ok: true };
+  });
+
+  app.addContentTypeParser('application/octet-stream', (req, payload, done) => {
+    done(null, payload);
+  });
+
+  app.post('/api/libraries/:id/upload-game', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
+    if (!lib) {
+      return reply.code(404).send({ error: 'Biblioteca no encontrada.' });
+    }
+    const rawName = String(req.query?.filename || '').trim();
+    const safeName = rawName.replace(/[/\\:*?"<>|]/g, '_').trim();
+    if (!safeName || safeName === '.' || safeName === '..') {
+      return reply.code(400).send({ error: 'Nombre de archivo inválido.' });
+    }
+    if (!fs.existsSync(lib.path) || !fs.statSync(lib.path).isDirectory()) {
+      return reply.code(400).send({ error: `La carpeta de biblioteca no es accesible: ${lib.path}` });
+    }
+    const partPath = path.join(lib.path, `${safeName}.gamefin.part`);
+    const finalPath = path.join(lib.path, safeName);
+    try {
+      const stream = req.body && typeof req.body.pipe === 'function' ? req.body : req.raw;
+      await pipeline(stream, fs.createWriteStream(partPath));
+      if (fs.existsSync(finalPath)) fs.rmSync(finalPath, { force: true });
+      fs.renameSync(partPath, finalPath);
+      const sizeBytes = fs.statSync(finalPath).size;
+      let scanResult = null;
+      try { scanResult = scanLibrary(id); } catch {}
+      return { ok: true, filename: safeName, size_bytes: sizeBytes, scanResult };
+    } catch (err) {
+      try { fs.rmSync(partPath, { force: true }); } catch {}
+      return reply.code(500).send({ error: err.message || 'Error guardando el archivo.' });
+    }
   });
 
   app.post('/api/libraries/:id/scan', async (req, reply) => {

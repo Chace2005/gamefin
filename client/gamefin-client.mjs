@@ -16,9 +16,13 @@ import {
 } from './deps-analyzer.mjs';
 import {
   detectSaveConflict,
+  enqueuePendingSave,
+  extractVersionTag,
   fingerprintLocalSave,
   isMachineConfigFile,
+  pruneLocalSaveBackups,
   recordSyncedSave,
+  removePendingSave,
 } from './save-sync.mjs';
 import { scanAllInstalledStoreGames } from './store-scanner.mjs';
 import {
@@ -847,6 +851,7 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
   try {
     const fp = fingerprintLocalSave(resolvedSource);
     recordSyncedSave(gameId, { saveId: data.save.id, localHash: fp.hash });
+    removePendingSave(gameId);
   } catch {
     // non-fatal
   }
@@ -913,6 +918,8 @@ async function pullSave(
     const backupDir = `${resolvedTarget}.gamefin-bak-${Date.now()}`;
     fs.cpSync(resolvedTarget, backupDir, { recursive: true });
     console.log(`🛡 Respaldo local de seguridad creado en: ${backupDir}`);
+    const pruned = pruneLocalSaveBackups(resolvedTarget, 5);
+    if (pruned > 0) console.log(`🧹 Rotación automática: ${pruned} respaldo(s) antiguo(s) eliminados (se conservan los últimos 5).`);
   }
 
   fs.mkdirSync(resolvedTarget, { recursive: true });
@@ -1410,11 +1417,13 @@ async function cmdInstall() {
 
   // Register installation locally for `play <gameId>`
   const reg = loadRegistry();
+  const installedVersion = extractVersionTag(game.rel_path || game.abs_path || '');
   reg[String(gameId)] = {
     title: game.title,
     dir: finalDir,
     exe: detectedExe,
     savePath: game.save_path_hint || '',
+    installedVersion,
     updatedAt: new Date().toISOString(),
   };
   saveRegistry(reg);
@@ -1713,11 +1722,21 @@ async function cmdPlay() {
     if (!fs.existsSync(saveDir)) {
       console.log(`⚠ La carpeta de saves todavía no existe (${saveDir}), no hay nada que subir.`);
     } else {
-      await pushSave(gameId, saveDir, {
-        slotName,
-        deviceName,
-        notes: getFlag('notes', `Auto-sync al cerrar sesión (~${minutes} min)`),
-      });
+      try {
+        await pushSave(gameId, saveDir, {
+          slotName,
+          deviceName,
+          notes: getFlag('notes', `Auto-sync al cerrar sesión (~${minutes} min)`),
+        });
+      } catch (err) {
+        enqueuePendingSave(gameId, {
+          title: entry.title || `Juego #${gameId}`,
+          saveDir,
+          compatPath: process.env.STEAM_COMPAT_DATA_PATH || '',
+          reason: err.message || 'Sin conexión al servidor',
+        });
+        console.log(`⚠ No se pudo subir ahora (${err.message}). Quedó en cola pendiente para subir automáticamente al reconectar.`);
+      }
     }
   }
   console.log('\n☁ ¡Sincronización terminada!\n');

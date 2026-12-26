@@ -199,3 +199,87 @@ export function expandSavePath(rawPath, gameDir = '') {
   return path.resolve(expanded);
 }
 
+const PENDING_SYNC_PATH = path.join(STATE_DIR, 'pending-sync.json');
+
+export function listPendingSaves() {
+  try {
+    if (fs.existsSync(PENDING_SYNC_PATH)) {
+      const data = JSON.parse(fs.readFileSync(PENDING_SYNC_PATH, 'utf8'));
+      return data && typeof data === 'object' ? data : {};
+    }
+  } catch {}
+  return {};
+}
+
+export function enqueuePendingSave(gameId, info = {}) {
+  if (!gameId) return;
+  const q = listPendingSaves();
+  q[String(gameId)] = {
+    gameId: String(gameId),
+    title: info.title || `Juego #${gameId}`,
+    saveDir: info.saveDir || '',
+    compatPath: info.compatPath || '',
+    reason: info.reason || 'offline',
+    queuedAt: new Date().toISOString(),
+  };
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(PENDING_SYNC_PATH, JSON.stringify(q, null, 2), 'utf8');
+}
+
+export function removePendingSave(gameId) {
+  if (!gameId) return;
+  const q = listPendingSaves();
+  if (!(String(gameId) in q)) return;
+  delete q[String(gameId)];
+  fs.mkdirSync(STATE_DIR, { recursive: true });
+  fs.writeFileSync(PENDING_SYNC_PATH, JSON.stringify(q, null, 2), 'utf8');
+}
+
+/**
+ * Keeps only the N most recent `<base>.gamefin-bak-<timestamp>` directories next to resolvedTarget.
+ */
+export function pruneLocalSaveBackups(resolvedTarget, keepCount = 5) {
+  try {
+    if (!resolvedTarget) return 0;
+    const parent = path.dirname(resolvedTarget);
+    const prefix = `${path.basename(resolvedTarget)}.gamefin-bak-`;
+    if (!fs.existsSync(parent)) return 0;
+    const backups = fs
+      .readdirSync(parent, { withFileTypes: true })
+      .filter((e) => e.isDirectory() && e.name.startsWith(prefix))
+      .map((e) => {
+        const full = path.join(parent, e.name);
+        const ts = Number(e.name.slice(prefix.length)) || 0;
+        let mtime = ts;
+        if (!mtime) {
+          try { mtime = fs.statSync(full).mtimeMs; } catch {}
+        }
+        return { full, mtime };
+      })
+      .sort((a, b) => b.mtime - a.mtime);
+
+    let removed = 0;
+    for (const old of backups.slice(keepCount)) {
+      try {
+        fs.rmSync(old.full, { recursive: true, force: true });
+        removed += 1;
+      } catch {}
+    }
+    return removed;
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * Extracts a version tag like "v1.06" from a filename or path such as "Sekiro [v1.06].zip" or "Game (v2.1).zip".
+ */
+export function extractVersionTag(rawNameOrPath) {
+  const s = String(rawNameOrPath || '');
+  const m = s.match(/[\[(]\s*(v?\d+(?:\.\d+){1,3}[a-z0-9._-]*)\s*[\])]/i);
+  if (!m) return '';
+  const v = m[1].trim();
+  return /^v/i.test(v) ? v : `v${v}`;
+}
+
+

@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { enqueuePendingSave, removePendingSave } from './save-sync.mjs';
 
 /**
  * GameFin Steam Launch Options Wrapper (Bazzite / SteamOS / Linux)
@@ -205,13 +206,20 @@ async function main() {
         const errOut = (pushRes.stderr || '').trim();
         log(`PUSH exit=${pushRes.status} compat=${postCompat || 'none'} out=${out.slice(-300)} err=${errOut.slice(-200)}`);
         if (pushRes.status === 0) {
+          removePendingSave(gameId);
           notify('GameFin Cloud Saves', `✓ Partida de ${gameTitle} guardada en la nube`);
         } else {
-          notify('GameFin Cloud Saves', `⚠ No se pudo subir la partida de ${gameTitle} (revisá steam-wrap.log)`);
+          enqueuePendingSave(gameId, { title: gameTitle, compatPath: postCompat || '', reason: errOut.slice(0, 120) || 'push_failed' });
+          notify('GameFin Cloud Saves', `📌 ${gameTitle} en cola offline (se subirá al reconectar)`);
         }
       } catch (err) {
         log(`PUSH error=${err.message}`);
+        enqueuePendingSave(gameId, { title: gameTitle, compatPath: postCompat || '', reason: err.message });
       }
+    } else if (gameId) {
+      enqueuePendingSave(gameId, { title: gameTitle, compatPath: postCompat || '', reason: 'offline' });
+      log(`OFFLINE queued pending save for gameId=${gameId}`);
+      notify('GameFin Cloud Saves', `📌 Sin conexión: ${gameTitle} quedó en cola para subir al volver`);
     }
     process.exit(exitCode ?? 0);
   };
