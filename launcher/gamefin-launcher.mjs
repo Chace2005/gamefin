@@ -37,7 +37,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.11.0';
+const LAUNCHER_VERSION = '0.12.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -753,6 +753,12 @@ const HTML_UI = `<!doctype html>
       box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
       letter-spacing: .02em;
     }
+    .gp-focus {
+      outline: 3px solid var(--hyb-cyan) !important;
+      outline-offset: 2px;
+      box-shadow: 0 0 0 4px rgba(0, 164, 220, 0.28) !important;
+      border-radius: 10px;
+    }
 
     .tile-download-bar {
       position: absolute;
@@ -1362,6 +1368,15 @@ const HTML_UI = `<!doctype html>
           </div>
         </div>
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-fg)">🧹 Mantenimiento y Seguridad LAN</strong>
+          <div class="field-row" style="flex-wrap:wrap">
+            <input id="serverPinInput" type="password" placeholder="PIN del servidor (opcional, si activaste PIN en la tablet)" style="max-width:340px" />
+            <button class="action-btn sec" onclick="saveServerPin()">🔑 Guardar PIN</button>
+            <button class="action-btn sec" onclick="cleanOrphanPartFiles()">🧹 Limpiar temporales (.part)</button>
+          </div>
+          <div id="maintMsg" style="font-size:12px;color:#34d399"></div>
+        </div>
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
           <strong style="font-size:13px;color:var(--hyb-fg)">🎮 Steam Gaming Mode (Bazzite / SteamOS)</strong>
           <div class="field-row" style="flex-wrap:wrap">
             <button class="action-btn sec" onclick="addGameFinToSteam()">🎮 Añadir GameFin Duo a Steam (1-clic)</button>
@@ -1584,8 +1599,10 @@ const HTML_UI = `<!doctype html>
               <input id="optSavePathInput" type="text" placeholder="Ruta de saves (vacío = autodetección automática en Proton/Steam/PC)" />
               <button class="action-btn sec" onclick="closeModals();runAction('save-push', optionGameId)">⬆ Subir save ahora</button>
               <button class="action-btn sec" onclick="closeModals();runAction('save-pull', optionGameId)">⬇ Bajar save</button>
+              <button class="action-btn sec" onclick="toggleCloudSavesList()" title="Ver y restaurar versiones guardadas en la tablet o Google Drive">☁ Historial nube</button>
               <button class="action-btn sec" onclick="toggleLocalBackupsList()" title="Ver y restaurar los últimos 5 respaldos locales automáticos">🕒 Respaldos locales</button>
             </div>
+            <div id="optCloudSavesList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-cyan)"></div>
             <div id="optLocalBackupsList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)"></div>
             <div style="display:flex;flex-direction:column;gap:5px;padding-top:4px">
               <span style="font-size:11px;color:var(--hyb-muted)">⚡ Parámetro para Steam (guarda en segundo plano al jugar desde Steam / Gaming Mode):</span>
@@ -1620,7 +1637,7 @@ const HTML_UI = `<!doctype html>
         <div id="fbMsg" style="font-size:12px;color:var(--hyb-muted)"></div>
         <div class="field-row" style="justify-content:flex-end">
           <button class="action-btn sec" onclick="closeFolderBrowser(true)">Cancelar</button>
-          <button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="confirmFolderBrowser()">✓ Seleccionar esta carpeta</button>
+          <button id="fbConfirmBtn" class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="confirmFolderBrowser()">✓ Seleccionar esta carpeta</button>
         </div>
       </div>
     </div>
@@ -1817,15 +1834,25 @@ const HTML_UI = `<!doctype html>
     let _fbResolve = null;
     let _fbCurrent = '';
     let _fbParent = '';
+    let _fbFileExt = '';
 
-    function openFolderBrowserModal(initialDir = '', title = '📂 Elegir carpeta') {
+    function openFolderBrowserModal(initialDir = '', title = '📂 Elegir carpeta', fileExt = '') {
       return new Promise((resolve) => {
         _fbResolve = resolve;
+        _fbFileExt = fileExt || '';
         const tEl = document.getElementById('fbTitle');
         if (tEl) tEl.textContent = title;
+        const cBtn = document.getElementById('fbConfirmBtn');
+        if (cBtn) cBtn.style.display = _fbFileExt ? 'none' : 'inline-flex';
         document.getElementById('folderBrowserModal').classList.add('open');
         fbNavigate(initialDir || state.installDir || '');
       });
+    }
+
+    function fbPickFile(filePath) {
+      if (!filePath) return;
+      _fbCurrent = filePath;
+      closeFolderBrowser(false);
     }
 
     function closeFolderBrowser(cancelled = true) {
@@ -1854,10 +1881,11 @@ const HTML_UI = `<!doctype html>
       const rootsEl = document.getElementById('fbRootsRow');
       const msgEl = document.getElementById('fbMsg');
       const inp = document.getElementById('fbCurrentPath');
-      if (msgEl) msgEl.textContent = 'Cargando carpetas...';
+      if (msgEl) msgEl.textContent = _fbFileExt ? 'Cargando carpetas y archivos...' : 'Cargando carpetas...';
       try {
         const clean = String(targetDir || '').trim().replace(/^["']+|["']+$/g, '');
-        const res = await api('/launcher/api/browse-fs?dir=' + encodeURIComponent(clean));
+        const extQ = _fbFileExt ? ('&ext=' + encodeURIComponent(_fbFileExt)) : '';
+        const res = await api('/launcher/api/browse-fs?dir=' + encodeURIComponent(clean) + extQ);
         if (res.error) {
           if (msgEl) msgEl.textContent = '✖ ' + res.error;
           return;
@@ -1872,15 +1900,28 @@ const HTML_UI = `<!doctype html>
           ).join('');
         }
         const dirs = res.dirs || [];
+        const files = res.files || [];
         window._fbDirs = dirs;
-        if (!dirs.length) {
-          listEl.innerHTML = '<div style="padding:14px;color:var(--hyb-muted);font-size:13px">Sin subcarpetas acá. Tocá "✓ Seleccionar esta carpeta" para usarla.</div>';
-        } else {
-          listEl.innerHTML = dirs.map((d, i) =>
+        window._fbFiles = files;
+        const rows = [];
+        dirs.forEach((d, i) => {
+          rows.push(
             '<button type="button" onclick="fbNavigate(window._fbDirs[' + i + '].path)" style="display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:8px;background:transparent;border:1px solid transparent;color:var(--hyb-fg);cursor:pointer;text-align:left;font-size:14px;width:100%" onmouseover="this.style.background=\\'rgba(255,255,255,0.08)\\'" onmouseout="this.style.background=\\'transparent\\'">📁 <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(d.name) + '</span></button>'
-          ).join('');
+          );
+        });
+        files.forEach((f, i) => {
+          rows.push(
+            '<button type="button" onclick="fbPickFile(window._fbFiles[' + i + '].path)" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 12px;border-radius:8px;background:rgba(0,164,220,0.10);border:1px solid rgba(0,164,220,0.32);color:var(--hyb-fg);cursor:pointer;text-align:left;font-size:14px;width:100%" onmouseover="this.style.background=\\'rgba(0,164,220,0.22)\\'" onmouseout="this.style.background=\\'rgba(0,164,220,0.10)\\'"><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">🗜️ ' + escHtml(f.name) + '</span><span style="font-size:12px;color:var(--hyb-cyan);white-space:nowrap">' + fmtBytes(f.size || 0) + '</span></button>'
+          );
+        });
+        if (!rows.length) {
+          listEl.innerHTML = '<div style="padding:14px;color:var(--hyb-muted);font-size:13px">' +
+            (_fbFileExt ? ('No hay archivos ' + escHtml(_fbFileExt) + ' ni subcarpetas acá.') : 'Sin subcarpetas acá. Tocá "✓ Seleccionar esta carpeta" para usarla.') +
+            '</div>';
+        } else {
+          listEl.innerHTML = rows.join('');
         }
-        if (msgEl) msgEl.textContent = dirs.length + ' carpeta(s) en ' + _fbCurrent;
+        if (msgEl) msgEl.textContent = dirs.length + ' carpeta(s)' + (_fbFileExt ? (' • ' + files.length + ' archivo(s) ' + _fbFileExt) : '') + ' en ' + _fbCurrent;
       } catch (err) {
         if (msgEl) msgEl.textContent = '✖ ' + err.message;
       }
@@ -1916,6 +1957,38 @@ const HTML_UI = `<!doctype html>
       state.installDir = res.installDir || dir;
       if (inp) inp.value = state.installDir;
       if (msg) msg.textContent = '✓ Carpeta predeterminada guardada: ' + state.installDir;
+    }
+
+    async function saveServerPin() {
+      const inp = document.getElementById('serverPinInput');
+      const msg = document.getElementById('maintMsg');
+      const pin = inp ? inp.value.trim() : '';
+      const res = await api('/launcher/api/server', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ lanPin: pin }),
+      });
+      if (msg) msg.textContent = res.error ? ('✖ ' + res.error) : (pin ? '✓ PIN guardado para conectar con el servidor.' : '✓ PIN borrado.');
+    }
+
+    async function cleanOrphanPartFiles() {
+      const msg = document.getElementById('maintMsg');
+      if (msg) msg.textContent = '🧹 Buscando archivos temporales (.part) locales y en el servidor...';
+      try {
+        const res = await api('/launcher/api/maintenance/clean-orphans', { method: 'POST' });
+        if (res.error) {
+          if (msg) msg.textContent = '✖ ' + res.error;
+          return;
+        }
+        const localCount = res.local?.count || 0;
+        const localFreed = fmtBytes(res.local?.freedBytes || 0);
+        const srvCount = res.server?.count || 0;
+        const srvFreed = fmtBytes(res.server?.freedBytes || 0);
+        if (msg) msg.textContent =
+          '✓ Limpieza completa — Local: ' + localCount + ' archivo(s) (' + localFreed + ') • Servidor: ' + srvCount + ' archivo(s) (' + srvFreed + ').';
+      } catch (err) {
+        if (msg) msg.textContent = '✖ ' + err.message;
+      }
     }
 
     let diskSpaceTimer = null;
@@ -2921,6 +2994,11 @@ const HTML_UI = `<!doctype html>
         bakBox.style.display = 'none';
         bakBox.innerHTML = '';
       }
+      const cloudBox = document.getElementById('optCloudSavesList');
+      if (cloudBox) {
+        cloudBox.style.display = 'none';
+        cloudBox.innerHTML = '';
+      }
       const locSec = document.getElementById('optInstallLocationSection');
       if (locSec) {
         locSec.style.display = isInst && instEntry?.dir ? 'flex' : 'none';
@@ -2948,6 +3026,49 @@ const HTML_UI = `<!doctype html>
       const destDir = inst?.dir ? inst.dir.replace(/[\\\\/][^\\\\/]+$/, '') : (state.installDir || '');
       closeModals();
       runAction('install', g.id, 'cloud', { destDir, saveDefaultDir: false });
+    }
+
+    async function toggleCloudSavesList() {
+      if (!optionGameId) return;
+      const box = document.getElementById('optCloudSavesList');
+      if (!box) return;
+      if (box.style.display === 'flex') {
+        box.style.display = 'none';
+        return;
+      }
+      box.style.display = 'flex';
+      box.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">Consultando versiones en la tablet / Google Drive...</span>';
+      try {
+        const res = await api('/launcher/api/cloud-saves/' + optionGameId);
+        const list = res.saves || [];
+        if (!list.length) {
+          box.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">Todavía no hay partidas guardadas en la nube para este juego.</span>';
+          return;
+        }
+        box.innerHTML = list.slice(0, 15).map((s) => {
+          const dt = s.created_at ? new Date(s.created_at).toLocaleString() : ('Save #' + s.id);
+          const dev = s.device_name || 'Nube';
+          const driveBadge = s.drive_file_id ? ' • ☁ Drive' : '';
+          return '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(0,164,220,0.08)">' +
+            '<div style="min-width:0;font-size:12px">' +
+              '<strong>☁ ' + escHtml(dt) + '</strong>' +
+              '<div style="font-size:11px;color:var(--hyb-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' +
+                escHtml(dev) + ' • ' + fmtBytes(s.size_bytes || 0) + driveBadge + (s.notes ? (' • ' + escHtml(s.notes)) : '') +
+              '</div>' +
+            '</div>' +
+            '<button class="action-btn sec" style="padding:5px 10px;font-size:12px;white-space:nowrap" onclick="restoreCloudSave(' + Number(s.id) + ', ' + JSON.stringify(dt) + ')">⬇ Restaurar</button>' +
+          '</div>';
+        }).join('');
+      } catch (err) {
+        box.innerHTML = '<span style="font-size:12px;color:#f87171">✖ Error: ' + escHtml(err.message) + '</span>';
+      }
+    }
+
+    function restoreCloudSave(saveId, label) {
+      if (!optionGameId || !saveId) return;
+      if (!confirm('¿Descargar y restaurar la partida de la nube del ' + label + '?\\n(Se creará un respaldo local de tu partida actual antes de reemplazar)')) return;
+      closeModals();
+      runAction('save-pull', optionGameId, 'cloud', { saveId });
     }
 
     async function toggleLocalBackupsList() {
@@ -3014,17 +3135,16 @@ const HTML_UI = `<!doctype html>
       const bar = document.getElementById('optExtrasBar');
       if (!bar) return;
       window._optExtrasPaths = { root: baseDir };
-      bar.innerHTML =
-        '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>' +
-        '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>' +
-        '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>';
+      const baseBtns = [
+        '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>',
+        '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>',
+        '<button class="action-btn sec" onclick="packAndUploadGameZip()" title="Empaqueta el juego en .zip, lo sube por Wi-Fi a tu tablet y borra el temporal">📦➜📡 Empaquetar y subir</button>',
+        '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>',
+      ];
+      bar.innerHTML = baseBtns.join('');
       try {
         const res = await api('/launcher/api/install-extras/' + gameId);
-        const btns = [
-          '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>',
-          '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>',
-          '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>',
-        ];
+        const btns = [...baseBtns];
         const isos = res.isos || [];
         if (isos.length > 0) {
           btns.push('<button class="action-btn" style="background:linear-gradient(135deg,#059669,#00a4dc)" onclick="closeModals();runAction(\\'install-iso\\', optionGameId)">⚡ Instalar desde ISO (+ Updates)</button>');
@@ -3046,6 +3166,55 @@ const HTML_UI = `<!doctype html>
       } catch {}
     }
 
+    async function pickServerLibraryId(libs) {
+      if (libs.length === 1) return libs[0].id;
+      const choices = libs.map((l, i) => (i + 1) + '. ' + l.name + ' (' + l.path + ')').join('\\n');
+      const pickedIdx = prompt('Elegí el número de biblioteca destino en el servidor:\\n' + choices, '1');
+      if (!pickedIdx) return null;
+      const idxNum = Number(pickedIdx) - 1;
+      return libs[idxNum] ? libs[idxNum].id : libs[0].id;
+    }
+
+    async function packAndUploadGameZip() {
+      if (!optionGameId) return;
+      const msg = document.getElementById('optMoveMsg');
+      try {
+        const libsRes = await api('/launcher/api/libraries');
+        const libs = libsRes.libraries || [];
+        if (!libs.length) {
+          if (msg) msg.textContent = '✖ No se encontraron bibliotecas en el servidor. Agregá una carpeta primero en la app de la tablet.';
+          return;
+        }
+        const libId = await pickServerLibraryId(libs);
+        if (!libId) return;
+        const versionInput = prompt('Versión del juego (opcional, ej: v1.06 — dejalo vacío si no querés agregar versión):', '');
+        if (versionInput === null) return;
+        const fastCompress = confirm('¿Usar compresión rápida para ahorrar espacio?\\n\\n• Aceptar = Compresión rápida (ahorra GB)\\n• Cancelar = Sin compresión / Store (súper rápido)');
+        const res = await api('/launcher/api/pack-and-upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            gameId: optionGameId,
+            libraryId: libId,
+            storeOnly: !fastCompress,
+            version: versionInput.trim(),
+            deleteAfter: true,
+          }),
+        });
+        if (res.error) {
+          if (msg) msg.textContent = '✖ ' + res.error;
+          return;
+        }
+        state.activeTask = res.task;
+        document.getElementById('taskTitle').textContent = '📦➜📡 Empaquetando y subiendo a tu servidor...';
+        closeModals();
+        openModal('taskModal');
+        pollTask();
+      } catch (err) {
+        if (msg) msg.textContent = '✖ ' + err.message;
+      }
+    }
+
     async function uploadZipToServerUi() {
       const msg = document.getElementById('optMoveMsg');
       try {
@@ -3055,28 +3224,21 @@ const HTML_UI = `<!doctype html>
           if (msg) msg.textContent = '✖ No se encontraron bibliotecas en el servidor. Agregá una carpeta primero en la app de la tablet.';
           return;
         }
-        const defaultZip = window._lastPackedZipPath || '';
-        const zipPath = prompt('Ruta completa del archivo .zip a enviar por Wi-Fi al servidor GameFin:', defaultZip);
-        if (!zipPath || !zipPath.trim()) return;
-        let libId = libs[0].id;
-        if (libs.length > 1) {
-          const choices = libs.map((l, i) => (i + 1) + '. ' + l.name + ' (' + l.path + ')').join('\\n');
-          const pickedIdx = prompt('Elegí el número de biblioteca destino en el servidor:\\n' + choices, '1');
-          if (!pickedIdx) return;
-          const idxNum = Number(pickedIdx) - 1;
-          if (libs[idxNum]) libId = libs[idxNum].id;
-        }
+        const picked = await openFolderBrowserModal(state.installDir || '', '📡 Elegí el archivo .zip para enviar por Wi-Fi', '.zip');
+        if (picked.cancelled || !picked.path) return;
+        const libId = await pickServerLibraryId(libs);
+        if (!libId) return;
         const res = await api('/launcher/api/upload-zip', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ zipPath: zipPath.trim(), libraryId: libId }),
+          body: JSON.stringify({ zipPath: picked.path, libraryId: libId }),
         });
         if (res.error) {
           if (msg) msg.textContent = '✖ ' + res.error;
           return;
         }
         state.activeTask = res.task;
-        document.getElementById('taskTitle').textContent = '📡 Enviando .zip al servidor por Wi-Fi...';
+        document.getElementById('taskTitle').textContent = '📡 Enviando .zip al servidor por Wi-Fi (resumible)...';
         closeModals();
         openModal('taskModal');
         pollTask();
@@ -3690,9 +3852,44 @@ const HTML_UI = `<!doctype html>
       else if (e.key.toLowerCase() === 'y' || e.key.toLowerCase() === 's') { e.preventDefault(); openModal('libraryModal'); }
     });
 
-    // Gamepad API navigation (Xbox / Switch Pro / DualSense)
+    // Gamepad API navigation (Xbox / Switch Pro / DualSense — Home + Modals)
     let lastPadMove = 0;
     let lastPadBtn = 0;
+    let gpModalEl = null;
+
+    function getTopOpenModal() {
+      const fb = document.getElementById('folderBrowserModal');
+      if (fb && fb.classList.contains('open')) return fb;
+      const open = Array.from(document.querySelectorAll('.modal-backdrop.open'));
+      return open.length ? open[open.length - 1] : null;
+    }
+
+    function getModalFocusables(modalEl) {
+      if (!modalEl) return [];
+      return Array.from(modalEl.querySelectorAll('button, input:not([type="hidden"]), select'))
+        .filter((el) => el.offsetParent !== null && !el.disabled);
+    }
+
+    function setGpModalFocus(el) {
+      document.querySelectorAll('.gp-focus').forEach((n) => n.classList.remove('gp-focus'));
+      gpModalEl = el || null;
+      if (gpModalEl) {
+        gpModalEl.classList.add('gp-focus');
+        gpModalEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
+
+    function moveGpModalFocus(delta) {
+      const modal = getTopOpenModal();
+      if (!modal) { setGpModalFocus(null); return; }
+      const list = getModalFocusables(modal);
+      if (!list.length) return;
+      let idx = gpModalEl ? list.indexOf(gpModalEl) : -1;
+      if (idx < 0) idx = delta > 0 ? 0 : list.length - 1;
+      else idx = (idx + delta + list.length) % list.length;
+      setGpModalFocus(list[idx]);
+    }
+
     function pollGamepad() {
       const pads = navigator.getGamepads ? navigator.getGamepads() : [];
       const pad = Array.from(pads).find(Boolean);
@@ -3701,17 +3898,45 @@ const HTML_UI = `<!doctype html>
         badge.style.display = 'inline';
         const now = Date.now();
         const axisX = pad.axes[0] || 0;
+        const axisY = pad.axes[1] || 0;
+        const dpadUp = pad.buttons[12]?.pressed;
+        const dpadDown = pad.buttons[13]?.pressed;
         const dpadLeft = pad.buttons[14]?.pressed;
         const dpadRight = pad.buttons[15]?.pressed;
-        if (!hasOpenModal() && now - lastPadMove > 180) {
-          if (axisX > 0.5 || dpadRight) { selectIndex(state.selectedIndex + 1); lastPadMove = now; }
-          else if (axisX < -0.5 || dpadLeft) { selectIndex(state.selectedIndex - 1); lastPadMove = now; }
-        }
-        if (now - lastPadBtn > 300) {
-          if (pad.buttons[0]?.pressed && !hasOpenModal()) { activateFocused(); lastPadBtn = now; }
-          else if (pad.buttons[1]?.pressed && hasOpenModal()) { closeModals(); lastPadBtn = now; }
-          else if (pad.buttons[2]?.pressed && !hasOpenModal()) { uninstallFocused(); lastPadBtn = now; }
-          else if (pad.buttons[3]?.pressed && !hasOpenModal()) { openModal('libraryModal'); lastPadBtn = now; }
+        const topModal = getTopOpenModal();
+
+        if (!topModal) {
+          if (gpModalEl) setGpModalFocus(null);
+          if (now - lastPadMove > 180) {
+            if (axisX > 0.5 || dpadRight) { selectIndex(state.selectedIndex + 1); lastPadMove = now; }
+            else if (axisX < -0.5 || dpadLeft) { selectIndex(state.selectedIndex - 1); lastPadMove = now; }
+          }
+          if (now - lastPadBtn > 300) {
+            if (pad.buttons[0]?.pressed) { activateFocused(); lastPadBtn = now; }
+            else if (pad.buttons[2]?.pressed) { uninstallFocused(); lastPadBtn = now; }
+            else if (pad.buttons[3]?.pressed) { openModal('libraryModal'); lastPadBtn = now; }
+            else if (pad.buttons[9]?.pressed) { openGameOptions(state.selectedIndex); lastPadBtn = now; }
+          }
+        } else {
+          if (now - lastPadMove > 170) {
+            if (axisY > 0.5 || dpadDown || axisX > 0.65 || dpadRight) { moveGpModalFocus(1); lastPadMove = now; }
+            else if (axisY < -0.5 || dpadUp || axisX < -0.65 || dpadLeft) { moveGpModalFocus(-1); lastPadMove = now; }
+          }
+          if (now - lastPadBtn > 280) {
+            if (pad.buttons[0]?.pressed) {
+              if (!gpModalEl || !topModal.contains(gpModalEl)) moveGpModalFocus(1);
+              if (gpModalEl) {
+                if (gpModalEl.tagName === 'INPUT' || gpModalEl.tagName === 'SELECT') gpModalEl.focus();
+                else gpModalEl.click();
+              }
+              lastPadBtn = now;
+            } else if (pad.buttons[1]?.pressed) {
+              if (topModal.id === 'folderBrowserModal') closeFolderBrowser(true);
+              else closeModals();
+              setGpModalFocus(null);
+              lastPadBtn = now;
+            }
+          }
         }
       } else {
         badge.style.display = 'none';
@@ -4626,47 +4851,41 @@ function restoreLocalBackupDir(backupPath, targetDir) {
   return { ok: true, restoredFiles, targetDir: dst };
 }
 
-function startUploadZipTask(rawZipPath, libraryId) {
-  const resolvedZip = path.resolve(String(rawZipPath || '').trim().replace(/^["']+|["']+$/g, '').replace(/^~(?=$|[\\/])/, os.homedir()));
-  if (!resolvedZip || !fs.existsSync(resolvedZip)) {
-    return { error: `No se encontró el archivo: ${resolvedZip}` };
-  }
+async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase = 0, pctSpan = 99) {
   const st = fs.statSync(resolvedZip);
-  if (!st.isFile()) return { error: 'La ruta indicada no es un archivo.' };
   const filename = path.basename(resolvedZip);
   const totalBytes = st.size;
+  const cfg = readJson(CONFIG_PATH, {});
+  const route = await resolveActiveServer(cfg);
+  if (!route.url) throw new Error('No hay servidor GameFin conectado.');
+  const pinHeader = cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {};
 
-  const taskId = `upload_zip_${Date.now()}`;
-  const task = {
-    id: taskId,
-    type: 'upload-zip',
-    gameId: String(libraryId || 'lib'),
-    argsList: [],
-    status: 'running',
-    logs: [
-      `📡 Enviando ${filename} (${fmtBytesNode(totalBytes)}) al servidor GameFin...`,
-    ],
-    exitCode: null,
-    percent: 1,
-    downloadedText: '0 B',
-    totalText: fmtBytesNode(totalBytes),
-    startedAt: Date.now(),
-  };
-  tasks.set(taskId, task);
-
-  (async () => {
+  let lastErr = null;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    let offset = 0;
     try {
-      const cfg = readJson(CONFIG_PATH, {});
-      const route = await resolveActiveServer(cfg);
-      if (!route.url) {
-        task.status = 'error';
-        task.exitCode = 1;
-        task.logs.push('✖ No hay servidor GameFin conectado.');
-        return;
+      const stRes = await fetch(
+        `${route.url}/api/libraries/${encodeURIComponent(String(libraryId))}/upload-status?filename=${encodeURIComponent(filename)}`,
+        { headers: pinHeader, signal: AbortSignal.timeout(5000) }
+      );
+      if (stRes.ok) {
+        const stData = await stRes.json();
+        const partBytes = Number(stData.part_bytes || 0);
+        if (partBytes > 0 && partBytes < totalBytes) {
+          offset = partBytes;
+          task.logs.push(`⏩ Reanudando subida desde ${fmtBytesNode(offset)} / ${fmtBytesNode(totalBytes)}...`);
+        }
       }
-      const targetUrl = new URL(`/api/libraries/${encodeURIComponent(String(libraryId))}/upload-game?filename=${encodeURIComponent(filename)}`, route.url);
-      task.logs.push(`🎯 Destino: ${targetUrl.origin}${targetUrl.pathname}`);
+    } catch {}
 
+    const remainingBytes = totalBytes - offset;
+    const targetUrl = new URL(
+      `/api/libraries/${encodeURIComponent(String(libraryId))}/upload-game?filename=${encodeURIComponent(filename)}&offset=${offset}`,
+      route.url
+    );
+    if (attempt === 1) task.logs.push(`🎯 Destino: ${targetUrl.origin}${targetUrl.pathname}`);
+
+    try {
       await new Promise((resolve, reject) => {
         const reqOut = http.request(
           targetUrl,
@@ -4674,8 +4893,9 @@ function startUploadZipTask(rawZipPath, libraryId) {
             method: 'POST',
             headers: {
               'Content-Type': 'application/octet-stream',
-              'Content-Length': String(totalBytes),
+              'Content-Length': String(remainingBytes),
               'X-GameFin-Filename': encodeURIComponent(filename),
+              ...pinHeader,
             },
           },
           (resIn) => {
@@ -4693,17 +4913,19 @@ function startUploadZipTask(rawZipPath, libraryId) {
         );
         reqOut.on('error', reject);
 
-        let sentBytes = 0;
-        let lastLogPct = 0;
-        const rs = fs.createReadStream(resolvedZip, { highWaterMark: 1024 * 1024 });
+        let sentBytes = offset;
+        let lastLogPct = Math.floor((offset / Math.max(1, totalBytes)) * 100);
+        const rs = fs.createReadStream(resolvedZip, { start: offset, highWaterMark: 1024 * 1024 });
         rs.on('data', (chunk) => {
           sentBytes += chunk.length;
-          const pct = totalBytes > 0 ? Math.min(99, Math.round((sentBytes / totalBytes) * 99)) : 50;
+          const frac = totalBytes > 0 ? Math.min(1, sentBytes / totalBytes) : 0.5;
+          const pct = Math.min(99, Math.round(pctBase + frac * pctSpan));
           task.percent = Math.max(1, pct);
           task.downloadedText = fmtBytesNode(sentBytes);
-          if (pct >= lastLogPct + 10) {
-            lastLogPct = pct;
-            task.logs.push(`Subiendo por Wi-Fi: ${task.downloadedText} / ${task.totalText} (${pct}%)`);
+          const rawPct = Math.round(frac * 100);
+          if (rawPct >= lastLogPct + 10) {
+            lastLogPct = rawPct;
+            task.logs.push(`Subiendo por Wi-Fi: ${task.downloadedText} / ${fmtBytesNode(totalBytes)} (${rawPct}%)`);
           }
         });
         rs.on('error', (err) => {
@@ -4712,7 +4934,47 @@ function startUploadZipTask(rawZipPath, libraryId) {
         });
         rs.pipe(reqOut);
       });
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < 3) {
+        task.logs.push(`⚠ Corte en intento ${attempt}/3 (${err.message}). Reintentando y reanudando en 3s...`);
+        await new Promise((r) => setTimeout(r, 3000));
+      }
+    }
+  }
+  throw lastErr || new Error('Error subiendo el archivo.');
+}
 
+function startUploadZipTask(rawZipPath, libraryId) {
+  const resolvedZip = path.resolve(String(rawZipPath || '').trim().replace(/^["']+|["']+$/g, '').replace(/^~(?=$|[\\/])/, os.homedir()));
+  if (!resolvedZip || !fs.existsSync(resolvedZip)) {
+    return { error: `No se encontró el archivo: ${resolvedZip}` };
+  }
+  const st = fs.statSync(resolvedZip);
+  if (!st.isFile()) return { error: 'La ruta indicada no es un archivo.' };
+  const filename = path.basename(resolvedZip);
+  const totalBytes = st.size;
+
+  const taskId = `upload_zip_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'upload-zip',
+    gameId: String(libraryId || 'lib'),
+    argsList: [],
+    status: 'running',
+    logs: [`📡 Enviando ${filename} (${fmtBytesNode(totalBytes)}) al servidor GameFin (resumible)...`],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '0 B',
+    totalText: fmtBytesNode(totalBytes),
+    startedAt: Date.now(),
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      await uploadFileResumableToServer(resolvedZip, libraryId, task, 0, 99);
       task.percent = 100;
       task.exitCode = 0;
       task.status = 'done';
@@ -4725,6 +4987,142 @@ function startUploadZipTask(rawZipPath, libraryId) {
   })();
 
   return { ok: true, task };
+}
+
+function startPackAndUploadTask(gameId, libraryId, storeOnly = false, rawVersion = '', deleteAfter = true) {
+  const reg = readJson(REGISTRY_PATH, {});
+  const entry = reg[String(gameId)];
+  if (!entry || !entry.dir) return { error: 'Este juego no está instalado localmente.' };
+  const srcDir = path.resolve(entry.dir);
+  if (!fs.existsSync(srcDir)) return { error: `No existe la carpeta del juego: ${srcDir}` };
+
+  const tmpStage = path.join(os.tmpdir(), `gamefin-pack-${Date.now()}`);
+  const safeBase = String(entry.title || path.basename(srcDir)).replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${gameId}`;
+  const cleanVer = String(rawVersion || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
+  const verTag = cleanVer ? (/^v/i.test(cleanVer) ? cleanVer : `v${cleanVer}`) : '';
+  const baseWithVer = verTag ? `${safeBase} [${verTag}]` : safeBase;
+  const outZip = path.join(tmpStage, `${baseWithVer}.zip`);
+  const partZip = `${outZip}.part`;
+
+  const taskId = `pack_upload_${gameId}_${Date.now()}`;
+  const task = {
+    id: taskId,
+    type: 'pack-upload',
+    gameId: String(gameId),
+    argsList: [],
+    status: 'running',
+    logs: [
+      `📦➜📡 [1/2] Empaquetando "${entry.title || safeBase}" (${storeOnly ? 'Store rápido' : 'Compresión rápida'})...`,
+    ],
+    exitCode: null,
+    percent: 1,
+    downloadedText: '',
+    totalText: '',
+    startedAt: Date.now(),
+  };
+  tasks.set(taskId, task);
+
+  (async () => {
+    try {
+      await fs.promises.mkdir(tmpStage, { recursive: true });
+      const { files, totalBytes } = await collectFilesRecursive(srcDir);
+      const validFiles = files.filter((f) => f.type === 'file' && !/\.(part|tmp)$/i.test(f.rel) && !f.rel.includes('_iso_extract'));
+      task.totalText = fmtBytesNode(totalBytes);
+      task.logs.push(`📊 ${validFiles.length} archivos (${task.totalText})...`);
+
+      const archiverMod = await import('../client/node_modules/archiver/index.js');
+      const archiverFn = archiverMod.default || archiverMod;
+      const output = fs.createWriteStream(partZip);
+      const archive = archiverFn('zip', {
+        store: Boolean(storeOnly),
+        zlib: { level: storeOnly ? 0 : 1 },
+        forceZip64: true,
+      });
+
+      let lastPct = -1;
+      archive.on('progress', (prog) => {
+        const processed = prog?.fs?.processedBytes || 0;
+        const pct = totalBytes > 0 ? Math.min(45, Math.round((processed / totalBytes) * 45)) : 20;
+        task.percent = Math.max(1, pct);
+        task.downloadedText = fmtBytesNode(processed);
+        if (pct >= lastPct + 10) {
+          lastPct = pct;
+          task.logs.push(`Empaquetando: ${task.downloadedText} / ${task.totalText} (${Math.round((pct / 45) * 100)}%)`);
+        }
+      });
+
+      const donePromise = new Promise((resolve, reject) => {
+        output.on('close', resolve);
+        output.on('error', reject);
+        archive.on('error', reject);
+      });
+      archive.pipe(output);
+      for (const f of validFiles) {
+        archive.file(f.full, { name: f.rel.replace(/\\/g, '/') });
+      }
+      await archive.finalize();
+      await donePromise;
+      await fs.promises.rename(partZip, outZip);
+
+      const finalStat = await fs.promises.stat(outZip);
+      task.totalText = fmtBytesNode(finalStat.size);
+      task.logs.push(`📡 [2/2] Subiendo ${path.basename(outZip)} (${task.totalText}) por Wi-Fi...`);
+      await uploadFileResumableToServer(outZip, libraryId, task, 45, 53);
+
+      if (deleteAfter) {
+        task.logs.push('🧹 Eliminando .zip temporal local...');
+        try { await fs.promises.rm(tmpStage, { recursive: true, force: true }); } catch {}
+      }
+
+      task.percent = 100;
+      task.exitCode = 0;
+      task.status = 'done';
+      task.logs.push(`✓ ¡Listo! "${path.basename(outZip)}" empaquetado y subido a tu servidor.`);
+    } catch (err) {
+      try { fs.rmSync(partZip, { force: true }); } catch {}
+      task.exitCode = 1;
+      task.status = 'error';
+      task.logs.push(`✖ Error en Empaquetar y Subir: ${err.message}`);
+    }
+  })();
+
+  return { ok: true, task };
+}
+
+function cleanOrphanPartFilesLocal(baseDir) {
+  let count = 0;
+  let freedBytes = 0;
+  const targets = [baseDir, os.tmpdir()].filter((d) => d && fs.existsSync(d));
+  const walk = (dir, depth) => {
+    if (depth > 3) return;
+    let entries;
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isFile() && /\.(gamefin\.part|zip\.part)$/i.test(ent.name)) {
+        try {
+          const sz = fs.statSync(full).size;
+          fs.rmSync(full, { force: true });
+          count++;
+          freedBytes += sz;
+        } catch {}
+      } else if (ent.isDirectory() && depth < 3) {
+        if (dir === os.tmpdir() && !ent.name.startsWith('gamefin-pack-')) continue;
+        if (ent.name.startsWith('gamefin-pack-')) {
+          try {
+            const sz = dirSizeBytesSync(full);
+            fs.rmSync(full, { recursive: true, force: true });
+            count++;
+            freedBytes += sz;
+          } catch {}
+        } else {
+          walk(full, depth + 1);
+        }
+      }
+    }
+  };
+  for (const t of targets) walk(t, 0);
+  return { count, freedBytes };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -4828,8 +5226,52 @@ const server = http.createServer(async (req, res) => {
       if (r.error) return json({ error: r.error }, 400);
       return json({ ok: true, task: r.task });
     }
+    if (url.pathname === '/launcher/api/pack-and-upload' && req.method === 'POST') {
+      const body = await readBody(req);
+      const r = startPackAndUploadTask(
+        body.gameId,
+        body.libraryId,
+        Boolean(body.storeOnly),
+        body.version || '',
+        body.deleteAfter !== false
+      );
+      if (r.error) return json({ error: r.error }, 400);
+      return json({ ok: true, task: r.task });
+    }
+    if (url.pathname.startsWith('/launcher/api/cloud-saves/') && req.method === 'GET') {
+      const id = url.pathname.split('/').pop();
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor GameFin no conectado', saves: [] }, 502);
+      try {
+        const headers = cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {};
+        const r = await fetch(`${route.url}/api/games/${encodeURIComponent(id)}/saves`, { headers, signal: AbortSignal.timeout(5000) });
+        const data = await r.json();
+        return json({ saves: data.saves || [] });
+      } catch (err) {
+        return json({ error: err.message, saves: [] }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/maintenance/clean-orphans' && req.method === 'POST') {
+      const cfg = readJson(CONFIG_PATH, {});
+      const local = cleanOrphanPartFilesLocal(getDefaultInstallDir(cfg));
+      let serverRes = { count: 0, freedBytes: 0 };
+      try {
+        const route = await resolveActiveServer(cfg);
+        if (route.url) {
+          const headers = cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {};
+          const r = await fetch(`${route.url}/api/maintenance/clean-orphans`, { method: 'POST', headers, signal: AbortSignal.timeout(8000) });
+          if (r.ok) {
+            const d = await r.json();
+            serverRes = { count: Number(d.count || 0), freedBytes: Number(d.freed_bytes || d.freedBytes || 0) };
+          }
+        }
+      } catch {}
+      return json({ ok: true, local, server: serverRes });
+    }
     if (url.pathname === '/launcher/api/browse-fs' && req.method === 'GET') {
       const raw = String(url.searchParams.get('dir') || '').trim().replace(/^["']+|["']+$/g, '');
+      const extFilter = String(url.searchParams.get('ext') || '').trim().toLowerCase();
       const roots = [];
       if (process.platform === 'win32') {
         roots.push({ label: '🏠 Usuario', path: os.homedir() });
@@ -4857,16 +5299,24 @@ const server = http.createServer(async (req, res) => {
       }
 
       const dirs = [];
+      const files = [];
       try {
         const entries = fs.readdirSync(cur, { withFileTypes: true });
         for (const ent of entries) {
-          if (!ent.isDirectory()) continue;
           if (ent.name.startsWith('.') || ent.name === '$RECYCLE.BIN' || ent.name === 'System Volume Information') continue;
-          dirs.push({ name: ent.name, path: path.join(cur, ent.name) });
+          const full = path.join(cur, ent.name);
+          if (ent.isDirectory()) {
+            dirs.push({ name: ent.name, path: full });
+          } else if (ent.isFile() && extFilter && ent.name.toLowerCase().endsWith(extFilter)) {
+            let size = 0;
+            try { size = fs.statSync(full).size; } catch {}
+            files.push({ name: ent.name, path: full, size });
+          }
         }
         dirs.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+        files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
       } catch (err) {
-        return json({ error: `No se pudo leer la carpeta ${cur}: ${err.message}`, roots, current: cur, parent: path.dirname(cur), dirs: [] });
+        return json({ error: `No se pudo leer la carpeta ${cur}: ${err.message}`, roots, current: cur, parent: path.dirname(cur), dirs: [], files: [] });
       }
       const parent = path.dirname(cur);
       return json({
@@ -4875,6 +5325,7 @@ const server = http.createServer(async (req, res) => {
         parent: parent !== cur ? parent : '',
         roots,
         dirs,
+        files,
       });
     }
     if (url.pathname === '/launcher/api/pick-folder' && req.method === 'POST') {
@@ -4919,6 +5370,7 @@ const server = http.createServer(async (req, res) => {
       const cfg = readJson(CONFIG_PATH, {});
       if (body.server !== undefined) cfg.server = String(body.server || '').replace(/\/$/, '');
       if (body.tailscaleServer !== undefined) cfg.tailscaleServer = String(body.tailscaleServer || '').replace(/\/$/, '');
+      if (body.lanPin !== undefined) cfg.lanPin = String(body.lanPin || '').trim();
       if (body.installDir !== undefined && String(body.installDir).trim()) {
         cfg.installDir = path.resolve(String(body.installDir).trim().replace(/^~(?=$|[\\/])/, os.homedir()));
       }
@@ -5020,6 +5472,9 @@ const server = http.createServer(async (req, res) => {
       }
       if (body.type === 'play' && ['local', 'cloud', 'newest'].includes(body.conflictPolicy)) {
         argsList.push('--conflict', body.conflictPolicy);
+      }
+      if (body.type === 'save-pull' && body.saveId) {
+        argsList.push('--save-id', String(body.saveId));
       }
       const task = runClientTask(body.type, body.gameId, argsList);
       return json({ task });

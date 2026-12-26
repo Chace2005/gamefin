@@ -17,11 +17,13 @@ class BootAndUsbReceiver : BroadcastReceiver() {
                 val svc = Intent(context, GameFinService::class.java).setAction(GameFinService.ACTION_START)
                 runCatching { ContextCompat.startForegroundService(context, svc) }
             }
-        } else if (action == Intent.ACTION_MEDIA_MOUNTED) {
-            // Auto-rescan libraries in background when external USB disk is plugged in
+        } else if (action == Intent.ACTION_MEDIA_MOUNTED || action == "android.hardware.usb.action.USB_DEVICE_ATTACHED") {
+            // Auto-rescan libraries in background with delayed retry for slow-mounting USB disks
             thread(isDaemon = true, name = "GameFin-USB-Rescan") {
                 runCatching {
-                    Thread.sleep(2500)
+                    Thread.sleep(3000)
+                    LibraryScanner.scanAll(db)
+                    Thread.sleep(9000)
                     LibraryScanner.scanAll(db)
                 }
             }

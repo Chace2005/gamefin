@@ -88,6 +88,7 @@ class GameFinHttpServer(
                 allowHeader(HttpHeaders.ContentType)
                 allowHeader(HttpHeaders.Range)
                 allowHeader("X-GameFin-User")
+                allowHeader("X-GameFin-Pin")
                 allowMethod(HttpMethod.Get)
                 allowMethod(HttpMethod.Post)
                 allowMethod(HttpMethod.Put)
@@ -117,10 +118,14 @@ class GameFinHttpServer(
                 }
 
                 put("/api/settings") {
+                    if (!call.checkLanPin()) return@put
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     if (body.has("server_name")) {
                         val name = body.optString("server_name", "").trim()
                         if (name.isNotEmpty()) db.setSetting("server_name", name)
+                    }
+                    if (body.has("lan_pin")) {
+                        db.setSetting("lan_pin", body.optString("lan_pin", "").trim())
                     }
                     if (body.has("github_repo")) {
                         val repo = body.optString("github_repo", "").trim()
@@ -601,6 +606,7 @@ class GameFinHttpServer(
                 }
 
                 delete("/api/libraries/{id}") {
+                    if (!call.checkLanPin()) return@delete
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     if (db.deleteLibrary(id) == 0) {
                         call.respondJson(JSONObject().put("error", "Biblioteca no encontrada."), HttpStatusCode.NotFound)
@@ -618,7 +624,36 @@ class GameFinHttpServer(
                     }
                 }
 
+                get("/api/libraries/{id}/upload-status") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val lib = db.getLibrary(id)
+                    if (lib == null) {
+                        call.respondJson(JSONObject().put("error", "Biblioteca no encontrada."), HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val rawName = (call.request.queryParameters["filename"] ?: "").trim()
+                    val safeName = rawName.replace(Regex("[/\\\\:*?\"<>|]"), "_").trim()
+                    val libPath = lib.optString("path", "").trim()
+                    var exists = false
+                    var partBytes = 0L
+                    if (!StorageHelper.isContentUri(libPath) && safeName.isNotEmpty()) {
+                        val dir = File(libPath)
+                        exists = File(dir, safeName).exists()
+                        val pf = File(dir, "$safeName.gamefin.part")
+                        if (pf.exists()) partBytes = pf.length()
+                    }
+                    call.respondJson(
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("filename", safeName)
+                            put("exists", exists)
+                            put("part_bytes", partBytes)
+                        }
+                    )
+                }
+
                 post("/api/libraries/{id}/upload-game") {
+                    if (!call.checkLanPin()) return@post
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     val lib = db.getLibrary(id)
                     if (lib == null) {
@@ -631,6 +666,7 @@ class GameFinHttpServer(
                         call.respondJson(JSONObject().put("error", "Nombre de archivo inválido."), HttpStatusCode.BadRequest)
                         return@post
                     }
+                    val reqOffset = (call.request.queryParameters["offset"]?.toLongOrNull() ?: 0L).coerceAtLeast(0L)
                     val libPath = lib.optString("path", "").trim()
                     try {
                         val writtenBytes: Long = withContext(Dispatchers.IO) {
@@ -671,25 +707,22 @@ class GameFinHttpServer(
                                 }
                                 val partFile = File(dir, "$safeName.gamefin.part")
                                 val finalFile = File(dir, safeName)
-                                try {
-                                    call.receiveStream().use { input ->
-                                        FileOutputStream(partFile).use { out ->
-                                            while (true) {
-                                                val n = input.read(buf)
-                                                if (n <= 0) break
-                                                out.write(buf, 0, n)
-                                                total += n
-                                            }
-                                            out.flush()
+                                val appendMode = reqOffset > 0L && partFile.exists() && partFile.length() == reqOffset
+                                if (appendMode) total = reqOffset
+                                call.receiveStream().use { input ->
+                                    FileOutputStream(partFile, appendMode).use { out ->
+                                        while (true) {
+                                            val n = input.read(buf)
+                                            if (n <= 0) break
+                                            out.write(buf, 0, n)
+                                            total += n
                                         }
+                                        out.flush()
                                     }
-                                    if (finalFile.exists()) finalFile.delete()
-                                    if (!partFile.renameTo(finalFile)) {
-                                        throw IllegalStateException("No se pudo mover el archivo temporal a $safeName")
-                                    }
-                                } catch (e: Exception) {
-                                    partFile.delete()
-                                    throw e
+                                }
+                                if (finalFile.exists()) finalFile.delete()
+                                if (!partFile.renameTo(finalFile)) {
+                                    throw IllegalStateException("No se pudo mover el archivo temporal a $safeName")
                                 }
                             }
                             total
@@ -709,6 +742,35 @@ class GameFinHttpServer(
                             HttpStatusCode.InternalServerError
                         )
                     }
+                }
+
+                post("/api/maintenance/clean-orphans") {
+                    if (!call.checkLanPin()) return@post
+                    val libs = db.listLibraries()
+                    var count = 0
+                    var freedBytes = 0L
+                    for (i in 0 until libs.length()) {
+                        val libPath = libs.optJSONObject(i)?.optString("path", "")?.trim() ?: ""
+                        if (libPath.isEmpty() || StorageHelper.isContentUri(libPath)) continue
+                        val dir = File(libPath)
+                        if (!dir.exists() || !dir.isDirectory) continue
+                        dir.listFiles()?.forEach { f ->
+                            if (f.isFile && (f.name.endsWith(".gamefin.part", true) || f.name.endsWith(".zip.part", true))) {
+                                val sz = f.length()
+                                if (f.delete()) {
+                                    count++
+                                    freedBytes += sz
+                                }
+                            }
+                        }
+                    }
+                    call.respondJson(
+                        JSONObject().apply {
+                            put("ok", true)
+                            put("count", count)
+                            put("freed_bytes", freedBytes)
+                        }
+                    )
                 }
 
                 post("/api/libraries/scan-all") {
@@ -1395,6 +1457,7 @@ class GameFinHttpServer(
             put("has_drive_bridge_secret", drive.bridgeSecret.isNotBlank())
             put("has_drive_oauth_token", drive.oauthToken.isNotBlank())
             put("drive_folder_id", drive.folderId)
+            put("lan_pin_enabled", db.getSetting("lan_pin", "").isNotBlank())
         }
     }
 
@@ -1532,5 +1595,17 @@ class GameFinHttpServer(
 
     private suspend fun ApplicationCall.respondJson(json: JSONObject, status: HttpStatusCode = HttpStatusCode.OK) {
         respondText(json.toString(), ContentType.Application.Json, status)
+    }
+
+    private suspend fun ApplicationCall.checkLanPin(): Boolean {
+        val expected = db.getSetting("lan_pin", "").trim()
+        if (expected.isEmpty()) return true
+        val provided = (request.headers["X-GameFin-Pin"] ?: request.queryParameters["pin"] ?: "").trim()
+        if (provided == expected) return true
+        respondJson(
+            JSONObject().put("error", "PIN LAN requerido o incorrecto (configuralo en GameFin Duo o enviá X-GameFin-Pin)."),
+            HttpStatusCode.Unauthorized
+        )
+        return false
     }
 }

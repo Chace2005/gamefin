@@ -211,6 +211,23 @@ export default async function librariesRoutes(app) {
     done(null, payload);
   });
 
+  app.get('/api/libraries/:id/upload-status', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
+    if (!lib) return reply.code(404).send({ error: 'Biblioteca no encontrada.' });
+    const rawName = String(req.query?.filename || '').trim();
+    const safeName = rawName.replace(/[/\\:*?"<>|]/g, '_').trim();
+    if (!safeName || safeName === '.' || safeName === '..') {
+      return reply.code(400).send({ error: 'Nombre de archivo inválido.' });
+    }
+    const partPath = path.join(lib.path, `${safeName}.gamefin.part`);
+    const finalPath = path.join(lib.path, safeName);
+    let partBytes = 0;
+    try { if (fs.existsSync(partPath)) partBytes = fs.statSync(partPath).size; } catch {}
+    return { ok: true, filename: safeName, exists: fs.existsSync(finalPath), part_bytes: partBytes };
+  });
+
   app.post('/api/libraries/:id/upload-game', async (req, reply) => {
     const id = Number(req.params.id);
     const db = getDb();
@@ -226,21 +243,53 @@ export default async function librariesRoutes(app) {
     if (!fs.existsSync(lib.path) || !fs.statSync(lib.path).isDirectory()) {
       return reply.code(400).send({ error: `La carpeta de biblioteca no es accesible: ${lib.path}` });
     }
+    const reqOffset = Math.max(0, Number(req.query?.offset || 0) || 0);
     const partPath = path.join(lib.path, `${safeName}.gamefin.part`);
     const finalPath = path.join(lib.path, safeName);
+    let appendMode = false;
+    if (reqOffset > 0 && fs.existsSync(partPath)) {
+      try {
+        const curSize = fs.statSync(partPath).size;
+        if (curSize === reqOffset) appendMode = true;
+      } catch {}
+    }
     try {
       const stream = req.body && typeof req.body.pipe === 'function' ? req.body : req.raw;
-      await pipeline(stream, fs.createWriteStream(partPath));
+      await pipeline(stream, fs.createWriteStream(partPath, { flags: appendMode ? 'a' : 'w' }));
       if (fs.existsSync(finalPath)) fs.rmSync(finalPath, { force: true });
       fs.renameSync(partPath, finalPath);
       const sizeBytes = fs.statSync(finalPath).size;
       let scanResult = null;
       try { scanResult = scanLibrary(id); } catch {}
-      return { ok: true, filename: safeName, size_bytes: sizeBytes, scanResult };
+      return { ok: true, filename: safeName, size_bytes: sizeBytes, resumed: appendMode, scanResult };
     } catch (err) {
-      try { fs.rmSync(partPath, { force: true }); } catch {}
+      // Keep partPath intact so client can resume from part_bytes on retry
       return reply.code(500).send({ error: err.message || 'Error guardando el archivo.' });
     }
+  });
+
+  app.post('/api/maintenance/clean-orphans', async () => {
+    const db = getDb();
+    const libs = db.prepare('SELECT path FROM libraries').all();
+    let count = 0;
+    let freedBytes = 0;
+    for (const lib of libs) {
+      if (!lib.path || !fs.existsSync(lib.path)) continue;
+      try {
+        for (const ent of fs.readdirSync(lib.path, { withFileTypes: true })) {
+          if (ent.isFile() && /\.(gamefin\.part|zip\.part)$/i.test(ent.name)) {
+            const full = path.join(lib.path, ent.name);
+            try {
+              const sz = fs.statSync(full).size;
+              fs.rmSync(full, { force: true });
+              count++;
+              freedBytes += sz;
+            } catch {}
+          }
+        }
+      } catch {}
+    }
+    return { ok: true, count, freed_bytes: freedBytes };
   });
 
   app.post('/api/libraries/:id/scan', async (req, reply) => {

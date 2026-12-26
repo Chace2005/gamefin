@@ -5,20 +5,52 @@ on:
     branches: [main]
     tags:
       - 'v*'
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  build-apk:
+  verify:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+
+      - name: Verify JS/MJS syntax and launcher UI script
+        run: |
+          node --check client/save-sync.mjs
+          node --check client/gamefin-client.mjs
+          node --check client/steam-wrap.mjs
+          node --check launcher/gamefin-launcher.mjs
+          node --check server/src/routes/libraries.js
+          node --input-type=module -e "
+            import fs from 'node:fs';
+            const src = fs.readFileSync('launcher/gamefin-launcher.mjs', 'utf8');
+            const s = src.indexOf('const HTML_UI = \`');
+            const e = src.indexOf('</html>\`;', s);
+            const LAUNCHER_VERSION = 'ci';
+            const html = eval('\`' + src.slice(s + 17, e + 7) + '\`');
+            for (const [, code] of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(code);
+            console.log('Launcher UI script verified OK');
+          "
+
+  build-apk:
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -48,26 +80,27 @@ jobs:
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/GameFin-Server.apk
 
       - name: Upload GameFin-Server APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GameFin-Server-APK
           path: android/app/build/outputs/apk/debug/GameFin-Server.apk
 
       - name: Publish APK to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: android/app/build/outputs/apk/debug/GameFin-Server.apk
           generate_release_notes: true
 
   build-appimage:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -79,7 +112,7 @@ jobs:
           bash scripts/build-appimage.sh
 
       - name: Upload GameFin-Duo AppImage artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GameFin-Duo-AppImage-Bazzite
           path: |
@@ -88,7 +121,7 @@ jobs:
 
       - name: Publish AppImage to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: |
             dist-appimage/GameFin-Duo-x86_64.AppImage
@@ -96,13 +129,14 @@ jobs:
           generate_release_notes: true
 
   build-windows:
+    needs: verify
     runs-on: windows-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Node.js 22
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -113,14 +147,14 @@ jobs:
           ./scripts/build-windows-portable.ps1
 
       - name: Upload GameFin-Duo Windows Portable artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: GameFin-Duo-Windows-x64-Portable
           path: dist-windows/GameFin-Duo-Windows-x64-Portable.zip
 
       - name: Publish Windows Portable ZIP to GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: dist-windows/GameFin-Duo-Windows-x64-Portable.zip
           generate_release_notes: true
