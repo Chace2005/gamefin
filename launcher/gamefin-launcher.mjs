@@ -29,7 +29,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.10.9';
+const LAUNCHER_VERSION = '0.10.10';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -2636,7 +2636,7 @@ const HTML_UI = `<!doctype html>
       renderCarousel();
     }
 
-    async function runAction(type, gameId, conflictPolicy = 'cloud', extra = {}) {
+    async function runAction(type, gameId, conflictPolicy = 'newest', extra = {}) {
       const res = await api('/launcher/api/action', {
         method: 'POST', headers: {'Content-Type':'application/json'},
         body: JSON.stringify({ type, gameId, conflictPolicy, ...extra })
@@ -4341,7 +4341,7 @@ const server = http.createServer(async (req, res) => {
         }
         argsList.push('--dest', destDir);
       }
-      if (body.type === 'play' && ['local', 'cloud'].includes(body.conflictPolicy)) {
+      if (body.type === 'play' && ['local', 'cloud', 'newest'].includes(body.conflictPolicy)) {
         argsList.push('--conflict', body.conflictPolicy);
       }
       const task = runClientTask(body.type, body.gameId, argsList);

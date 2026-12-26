@@ -159,7 +159,7 @@ async function main() {
     try {
       const pullRes = spawnSync(
         process.execPath,
-        [CLIENT_SCRIPT, 'save-pull', gameId, '--server', serverUrl, '--conflict', 'cloud'],
+        [CLIENT_SCRIPT, 'save-pull', gameId, '--server', serverUrl, '--conflict', 'newest'],
         { encoding: 'utf8', timeout: 15000, env: wrapEnv }
       );
       log(`PULL exit=${pullRes.status} out=${(pullRes.stdout || '').trim().slice(-300)} err=${(pullRes.stderr || '').trim().slice(-200)}`);

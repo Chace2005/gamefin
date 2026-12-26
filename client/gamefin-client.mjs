@@ -853,10 +853,19 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
   return data.save;
 }
 
+function parseCloudTimestampMs(raw) {
+  if (!raw) return 0;
+  const s = String(raw).trim();
+  // SQLite datetime('now') produces "YYYY-MM-DD HH:MM:SS" in UTC without 'T' or 'Z'
+  const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}/.test(s) ? s.replace(' ', 'T') + 'Z' : s;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
 async function pullSave(
   gameId,
   resolvedTarget,
-  { requestedId = '', silentIfEmpty = false, conflictPolicy = 'cloud' } = {}
+  { requestedId = '', silentIfEmpty = false, conflictPolicy = 'newest' } = {}
 ) {
   const { game, saves } = await fetchJson(`/api/games/${gameId}/saves`);
   if (!saves.length) {
@@ -875,6 +884,23 @@ async function pullSave(
   }
 
   const conflict = detectSaveConflict(gameId, resolvedTarget, chosen);
+  const localFp = conflict.local;
+  const cloudMs = parseCloudTimestampMs(chosen.created_at);
+
+  // Automatic sync ('newest'): NEVER overwrite a newer local save with an older cloud save!
+  if (!requestedId && conflictPolicy === 'newest' && localFp?.exists) {
+    if (conflict.lastSynced && Number(conflict.lastSynced.saveId) === Number(chosen.id) && conflict.lastSynced.localHash === localFp.hash) {
+      console.log(`✓ Tu partida local ya está sincronizada con la última versión de la nube (#${chosen.id}).`);
+      return { skippedAlreadySynced: true };
+    }
+    if (cloudMs > 0 && localFp.latestMtimeMs > cloudMs + 5000) {
+      console.log(
+        `🛡 Tu partida LOCAL (${new Date(localFp.latestMtimeMs).toLocaleString()}) es más reciente que la nube (${new Date(cloudMs).toLocaleString()}). Conservando tu progreso local.`
+      );
+      return { skippedForLocalNewer: true };
+    }
+  }
+
   if (conflict.hasConflict) {
     if (conflictPolicy === 'local') {
       console.log('🛡 Conflicto resuelto: conservando tu partida LOCAL (offline) y omitiendo descarga de la nube.');
@@ -1501,7 +1527,7 @@ async function cmdPlay() {
   const saveDir = await resolveSavePathForGame(gameId, explicitSaveDir, game);
   const slotName = getFlag('slot', 'Principal');
   const deviceName = getFlag('device', os.hostname());
-  const conflictPolicy = getFlag('conflict', 'cloud');
+  const conflictPolicy = getFlag('conflict', 'newest');
   const noPull = hasFlag('no-pull');
   const noPush = hasFlag('no-push');
 
@@ -1735,7 +1761,7 @@ async function cmdSavePull() {
   await pullSave(gameId, resolvedTarget, {
     requestedId: getFlag('save-id', ''),
     silentIfEmpty: true,
-    conflictPolicy: getFlag('conflict', 'cloud'),
+    conflictPolicy: getFlag('conflict', 'newest'),
   });
 }
 
