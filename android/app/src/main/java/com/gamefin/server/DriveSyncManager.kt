@@ -17,13 +17,13 @@ object DriveSyncManager {
         val folderId: String
     )
 
-    fun getConfig(db: GameFinDb): DriveConfig = DriveConfig(
-        enabled = db.getSetting("drive_enabled", "0") == "1",
-        preferRestore = db.getSetting("drive_prefer_restore", "1") == "1",
-        bridgeUrl = db.getSetting("drive_bridge_url", "").trim(),
-        bridgeSecret = db.getSetting("drive_bridge_secret", "").trim(),
-        oauthToken = db.getSetting("drive_oauth_token", "").trim(),
-        folderId = db.getSetting("drive_folder_id", "").trim()
+    fun getConfig(db: GameFinDb, userId: Long? = null): DriveConfig = DriveConfig(
+        enabled = db.getUserSetting(userId, "drive_enabled", "0") == "1",
+        preferRestore = db.getUserSetting(userId, "drive_prefer_restore", "1") == "1",
+        bridgeUrl = db.getUserSetting(userId, "drive_bridge_url", "").trim(),
+        bridgeSecret = db.getUserSetting(userId, "drive_bridge_secret", "").trim(),
+        oauthToken = db.getUserSetting(userId, "drive_oauth_token", "").trim(),
+        folderId = db.getUserSetting(userId, "drive_folder_id", "").trim()
     )
 
     /**
@@ -73,8 +73,8 @@ object DriveSyncManager {
         throw IllegalStateException("Demasiadas redirecciones al conectar con Google Apps Script.")
     }
 
-    fun testConnection(db: GameFinDb): JSONObject {
-        val cfg = getConfig(db)
+    fun testConnection(db: GameFinDb, userId: Long? = null): JSONObject {
+        val cfg = getConfig(db, userId)
         if (cfg.bridgeUrl.isNotEmpty()) {
             val sep = if (cfg.bridgeUrl.contains("?")) "&" else "?"
             val url = "${cfg.bridgeUrl}${sep}action=ping" +
@@ -115,9 +115,10 @@ object DriveSyncManager {
         fileName: String,
         gameTitle: String,
         slotName: String,
-        sha256: String
+        sha256: String,
+        userId: Long? = null
     ): Pair<String, String>? {
-        val cfg = getConfig(db)
+        val cfg = getConfig(db, userId)
         if (!cfg.enabled) return null
         val bytes = file.readBytes()
 
@@ -180,8 +181,8 @@ object DriveSyncManager {
         return null
     }
 
-    fun downloadSave(db: GameFinDb, driveFileId: String): ByteArray? {
-        val cfg = getConfig(db)
+    fun downloadSave(db: GameFinDb, driveFileId: String, userId: Long? = null): ByteArray? {
+        val cfg = getConfig(db, userId)
         if (!cfg.enabled || driveFileId.isBlank()) return null
 
         if (cfg.bridgeUrl.isNotEmpty()) {

@@ -132,9 +132,55 @@ export function getDb() {
   if (!gameCols.includes('sha256')) {
     db.exec("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT '';");
   }
+  if (!gameCols.includes('owner_user_id')) {
+    db.exec('ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
+  }
 
   dbInstance = db;
+
+  // Automatically claim legacy saves/external games/Drive settings for the admin user if one exists
+  const admin = db.prepare('SELECT id FROM users WHERE is_admin = 1 ORDER BY id ASC LIMIT 1').get();
+  if (admin?.id) {
+    claimLegacyDataForAdmin(admin.id);
+  }
+
   return db;
+}
+
+export function claimLegacyDataForAdmin(adminUserId) {
+  if (!adminUserId || adminUserId <= 0) return;
+  const db = getDb();
+  try {
+    db.prepare('UPDATE saves SET user_id = ? WHERE user_id IS NULL').run(adminUserId);
+  } catch {}
+  try {
+    db.prepare("UPDATE games SET owner_user_id = ? WHERE game_type = 'external' AND owner_user_id IS NULL").run(adminUserId);
+  } catch {}
+  const migratedKey = `u_${adminUserId}_drive_migrated`;
+  if (getSetting(migratedKey, '') !== '1') {
+    const driveKeys = [
+      'drive_enabled',
+      'drive_prefer_restore',
+      'drive_bridge_url',
+      'drive_bridge_secret',
+      'drive_oauth_token',
+      'drive_folder_id',
+    ];
+    for (const k of driveKeys) {
+      const val = db.prepare('SELECT value FROM settings WHERE key = ?').get(k);
+      if (val !== undefined) {
+        db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)').run(`u_${adminUserId}_${k}`, val.value);
+      }
+    }
+    setSetting(migratedKey, '1');
+  }
+}
+
+export function isAdminUser(userId) {
+  if (!userId || userId <= 0) return false;
+  const db = getDb();
+  const row = db.prepare('SELECT is_admin FROM users WHERE id = ?').get(Number(userId));
+  return Boolean(row && row.is_admin === 1);
 }
 
 export function getSetting(key, fallback = '') {
@@ -149,4 +195,20 @@ export function setSetting(key, value) {
     `INSERT INTO settings (key, value) VALUES (?, ?)
      ON CONFLICT(key) DO UPDATE SET value = excluded.value`
   ).run(key, String(value ?? ''));
+}
+
+export function getUserSetting(userId, key, fallback = '') {
+  if (!userId || userId <= 0) return getSetting(key, fallback);
+  const db = getDb();
+  const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(`u_${userId}_${key}`);
+  if (row) return row.value;
+  return isAdminUser(userId) ? getSetting(key, fallback) : fallback;
+}
+
+export function setUserSetting(userId, key, value) {
+  if (!userId || userId <= 0) {
+    setSetting(key, value);
+    return;
+  }
+  setSetting(`u_${userId}_${key}`, value);
 }

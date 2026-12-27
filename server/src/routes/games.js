@@ -58,6 +58,11 @@ export default async function gamesRoutes(app) {
       }
     }
 
+    if (userId) {
+      conditions.push("(g.game_type != 'external' OR g.owner_user_id = ?)");
+      params.push(userId);
+    }
+
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
     const orderByMap = {
       title: 'g.title COLLATE NOCASE ASC',
@@ -70,7 +75,7 @@ export default async function gamesRoutes(app) {
     const favSelect = userId
       ? `EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = ${userId} AND uf.game_id = g.id) AS favorite`
       : 'g.favorite';
-    const saveFilter = userId ? `AND (s.user_id = ${userId} OR s.user_id IS NULL)` : '';
+    const saveFilter = userId ? `AND s.user_id = ${userId}` : '';
 
     const rows = db
       .prepare(`
@@ -119,7 +124,7 @@ export default async function gamesRoutes(app) {
     const saves = userId
       ? db
           .prepare(
-            'SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC'
+            'SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC'
           )
           .all(id, userId)
       : db
@@ -145,6 +150,7 @@ export default async function gamesRoutes(app) {
 
   // Add a game that is NOT stored on the server disk (for catalog + Cloud Saves sync)
   app.post('/api/games/external', async (req, reply) => {
+    const userId = getActiveUserId(req);
     const body = req.body || {};
     const title = String(body.title || '').trim();
     if (!title) {
@@ -172,8 +178,8 @@ export default async function gamesRoutes(app) {
         INSERT INTO games (
           library_id, title, rel_path, abs_path, entry_type, game_type,
           platform, size_bytes, cover_url, backdrop_url, description,
-          release_year, genres, save_path_hint, notes, is_missing
-        ) VALUES (?, ?, ?, ?, 'virtual', 'external', ?, 0, ?, ?, ?, ?, ?, ?, ?, 0)
+          release_year, genres, save_path_hint, notes, is_missing, owner_user_id
+        ) VALUES (?, ?, ?, ?, 'virtual', 'external', ?, 0, ?, ?, ?, ?, ?, ?, ?, 0, ?)
       `)
       .run(
         extLib.id,
@@ -187,7 +193,8 @@ export default async function gamesRoutes(app) {
         body.release_year ? Number(body.release_year) : null,
         String(body.genres || ''),
         savePathHint,
-        String(body.notes || '')
+        String(body.notes || ''),
+        userId || null
       );
 
     const created = db.prepare('SELECT * FROM games WHERE id = ?').get(Number(info.lastInsertRowid));

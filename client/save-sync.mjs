@@ -282,4 +282,41 @@ export function extractVersionTag(rawNameOrPath) {
   return /^v/i.test(v) ? v : `v${v}`;
 }
 
+export function getActiveProfileFromConfig() {
+  try {
+    const cfgPath = path.join(STATE_DIR, 'launcher-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+      const id = Number(process.env.GAMEFIN_USER_ID || cfg.activeUserId || 0);
+      if (Number.isInteger(id) && id > 0) {
+        return {
+          id,
+          name: String(cfg.activeUserName || ''),
+          avatar_color: String(cfg.activeUserColor || '#00a4dc'),
+          is_admin: Boolean(cfg.activeUserIsAdmin),
+          lanPin: String(cfg.lanPin || ''),
+        };
+      }
+      return { id: null, name: '', avatar_color: '#00a4dc', is_admin: true, lanPin: String(cfg.lanPin || '') };
+    }
+  } catch {}
+  const envId = Number(process.env.GAMEFIN_USER_ID || 0);
+  if (Number.isInteger(envId) && envId > 0) {
+    return { id: envId, name: '', avatar_color: '#00a4dc', is_admin: false, lanPin: '' };
+  }
+  return { id: null, name: '', avatar_color: '#00a4dc', is_admin: true, lanPin: '' };
+}
+
+/**
+ * Admin / default profile uses ~/.gamefin/installed.json so existing installs keep working seamlessly.
+ * Non-admin profiles get an isolated ~/.gamefin/installed-user-<id>.json on the same PC.
+ */
+export function getRegistryPathForActiveProfile(profileOverride = null) {
+  const prof = profileOverride || getActiveProfileFromConfig();
+  if (prof?.id && !prof.is_admin) {
+    return path.join(STATE_DIR, `installed-user-${prof.id}.json`);
+  }
+  return path.join(STATE_DIR, 'installed.json');
+}
+
 

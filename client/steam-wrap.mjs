@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { enqueuePendingSave, removePendingSave } from './save-sync.mjs';
+import { enqueuePendingSave, getRegistryPathForActiveProfile, removePendingSave } from './save-sync.mjs';
 
 /**
  * GameFin Steam Launch Options Wrapper (Bazzite / SteamOS / Linux)
@@ -23,7 +23,7 @@ const CLIENT_SCRIPT = path.join(__dirname, 'gamefin-client.mjs');
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 const CONFIG_PATH = path.join(STATE_DIR, 'launcher-config.json');
 const LEGACY_CONFIG_PATH = path.join(STATE_DIR, 'config.json');
-const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
+const REGISTRY_PATH = getRegistryPathForActiveProfile();
 const LOG_DIR = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'gamefin-duo');
 const LOG_FILE = path.join(LOG_DIR, 'steam-wrap.log');
 

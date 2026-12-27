@@ -13,13 +13,24 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     context,
     File(context.filesDir, "gamefin.db").absolutePath,
     null,
-    4
+    5
 ) {
     val appContext: Context = context.applicationContext
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
         db.enableWriteAheadLogging()
+    }
+
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        runCatching {
+            db.rawQuery("SELECT id FROM users WHERE is_admin = 1 ORDER BY id ASC LIMIT 1", null).use { c ->
+                if (c.moveToFirst()) {
+                    claimLegacyDataOnDb(db, c.getLong(0))
+                }
+            }
+        }
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -146,6 +157,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN last_played_at TEXT DEFAULT ''") }
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN collection_tag TEXT DEFAULT ''") }
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT ''") }
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE") }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -203,6 +215,60 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             }
             runCatching { db.execSQL("CREATE INDEX IF NOT EXISTS idx_remote_queue_status ON remote_queue(status)") }
         }
+        if (oldVersion < 5) {
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE") }
+        }
+    }
+
+    private fun claimLegacyDataOnDb(db: SQLiteDatabase, adminUserId: Long) {
+        if (adminUserId <= 0L) return
+        // Assign all legacy saves (user_id IS NULL) strictly to the admin profile
+        runCatching {
+            db.execSQL("UPDATE saves SET user_id = ? WHERE user_id IS NULL", arrayOf(adminUserId))
+        }
+        // Assign all legacy external games (owner_user_id IS NULL) strictly to the admin profile
+        runCatching {
+            db.execSQL("UPDATE games SET owner_user_id = ? WHERE game_type = 'external' AND owner_user_id IS NULL", arrayOf(adminUserId))
+        }
+        // Migrate existing global Drive settings into admin's per-user namespace once
+        val migratedKey = "u_${adminUserId}_drive_migrated"
+        val alreadyMigrated = db.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(migratedKey)).use { c ->
+            c.moveToFirst() && c.getString(0) == "1"
+        }
+        if (!alreadyMigrated) {
+            val driveKeys = listOf(
+                "drive_enabled",
+                "drive_prefer_restore",
+                "drive_bridge_url",
+                "drive_bridge_secret",
+                "drive_oauth_token",
+                "drive_folder_id"
+            )
+            for (k in driveKeys) {
+                val globalVal = db.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(k)).use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+                if (globalVal != null) {
+                    val cv = ContentValues().apply {
+                        put("key", "u_${adminUserId}_$k")
+                        put("value", globalVal)
+                    }
+                    db.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+                }
+            }
+            val flagCv = ContentValues().apply {
+                put("key", migratedKey)
+                put("value", "1")
+            }
+            db.insertWithOnConflict("settings", null, flagCv, SQLiteDatabase.CONFLICT_REPLACE)
+        }
+    }
+
+    fun isAdminUser(userId: Long?): Boolean {
+        if (userId == null || userId <= 0L) return false
+        readableDatabase.rawQuery("SELECT is_admin FROM users WHERE id = ?", arrayOf(userId.toString())).use { c ->
+            return c.moveToFirst() && c.getInt(0) == 1
+        }
     }
 
     fun getSetting(key: String, fallback: String = ""): String {
@@ -217,6 +283,24 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             put("value", value)
         }
         writableDatabase.insertWithOnConflict("settings", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getUserSetting(userId: Long?, key: String, fallback: String = ""): String {
+        if (userId == null || userId <= 0L) return getSetting(key, fallback)
+        val scopedKey = "u_${userId}_$key"
+        readableDatabase.rawQuery("SELECT value FROM settings WHERE key = ?", arrayOf(scopedKey)).use { c ->
+            if (c.moveToFirst()) return c.getString(0)
+        }
+        // Only the admin profile may inherit legacy global Drive settings; non-admin profiles stay isolated
+        return if (isAdminUser(userId)) getSetting(key, fallback) else fallback
+    }
+
+    fun setUserSetting(userId: Long?, key: String, value: String) {
+        if (userId == null || userId <= 0L) {
+            setSetting(key, value)
+            return
+        }
+        setSetting("u_${userId}_$key", value)
     }
 
     fun listLibraries(): JSONArray {
@@ -337,6 +421,11 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             }
         }
 
+        if (userId != null) {
+            conds.add("(g.game_type != 'external' OR g.owner_user_id = ?)")
+            args.add(userId.toString())
+        }
+
         val where = if (conds.isNotEmpty()) "WHERE ${conds.joinToString(" AND ")}" else ""
         val orderBy = when (sort) {
             "recent" -> "g.created_at DESC"
@@ -350,7 +439,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         } else {
             "g.favorite"
         }
-        val saveFilter = if (userId != null) "AND (s.user_id = $userId OR s.user_id IS NULL)" else ""
+        val saveFilter = if (userId != null) "AND s.user_id = $userId" else ""
 
         val arr = JSONArray()
         readableDatabase.rawQuery(
@@ -477,7 +566,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun createExternalGame(body: JSONObject): JSONObject {
+    fun createExternalGame(body: JSONObject, ownerUserId: Long? = null): JSONObject {
         val title = body.optString("title", "").trim()
         val platform = body.optString("platform", "PC").trim().ifBlank { "PC" }
         var extLibId: Long? = null
@@ -518,6 +607,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             put("save_path_hint", saveHint)
             put("notes", body.optString("notes", ""))
             put("is_missing", 0)
+            if (ownerUserId != null && ownerUserId > 0L) put("owner_user_id", ownerUserId)
         }
         val id = writableDatabase.insertOrThrow("games", null, cv)
         return getGameRow(id)!!
@@ -533,7 +623,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
             FROM saves s
             JOIN games g ON g.id = s.game_id
-            WHERE s.user_id = ? OR s.user_id IS NULL
+            WHERE s.user_id = ?
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ?
             """.trimIndent()
@@ -556,7 +646,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     fun listGameSaves(gameId: Long, userId: Long? = null): JSONArray {
         val arr = JSONArray()
         val sql = if (userId != null) {
-            "SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC"
         } else {
             "SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC"
         }
@@ -635,13 +725,17 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         readableDatabase.rawQuery("SELECT COUNT(*) FROM users", null).use { c ->
             if (c.moveToFirst()) count = c.getLong(0)
         }
+        val becomesAdmin = count == 0L || isAdmin
         val cv = ContentValues().apply {
             put("name", name)
             put("pin_hash", pinHash)
             put("avatar_color", avatarColor)
-            put("is_admin", if (count == 0L || isAdmin) 1 else 0)
+            put("is_admin", if (becomesAdmin) 1 else 0)
         }
         val id = writableDatabase.insertOrThrow("users", null, cv)
+        if (count == 0L) {
+            claimLegacyDataOnDb(writableDatabase, id)
+        }
         readableDatabase.rawQuery(
             "SELECT id, name, avatar_color, is_admin, (pin_hash != '') AS has_pin, created_at FROM users WHERE id = ?",
             arrayOf(id.toString())

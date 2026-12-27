@@ -1,25 +1,25 @@
 import fs from 'node:fs';
-import { getSetting } from './db.js';
+import { getUserSetting } from './db.js';
 
 /**
- * Dual-mode Google Drive Cloud Saves connector:
+ * Dual-mode Google Drive Cloud Saves connector (scoped per user profile):
  * - Mode 1 (Recommended for tablet/home server): Google Apps Script Web App Bridge
  *   (no expiring OAuth tokens, works identically on Android APK & Node.js)
  * - Mode 2: Direct Google Drive REST API v3 using an OAuth Bearer token + Folder ID
  */
-export function getDriveConfig() {
+export function getDriveConfig(userId = null) {
   return {
-    enabled: getSetting('drive_enabled', '0') === '1',
-    preferDrive: getSetting('drive_prefer_restore', '1') === '1',
-    bridgeUrl: getSetting('drive_bridge_url', '').trim(),
-    bridgeSecret: getSetting('drive_bridge_secret', '').trim(),
-    oauthToken: getSetting('drive_oauth_token', '').trim(),
-    folderId: getSetting('drive_folder_id', '').trim(),
+    enabled: getUserSetting(userId, 'drive_enabled', '0') === '1',
+    preferDrive: getUserSetting(userId, 'drive_prefer_restore', '1') === '1',
+    bridgeUrl: getUserSetting(userId, 'drive_bridge_url', '').trim(),
+    bridgeSecret: getUserSetting(userId, 'drive_bridge_secret', '').trim(),
+    oauthToken: getUserSetting(userId, 'drive_oauth_token', '').trim(),
+    folderId: getUserSetting(userId, 'drive_folder_id', '').trim(),
   };
 }
 
-export async function testDriveConnection() {
-  const cfg = getDriveConfig();
+export async function testDriveConnection(userId = null) {
+  const cfg = getDriveConfig(userId);
   if (cfg.bridgeUrl) {
     const url = new URL(cfg.bridgeUrl);
     url.searchParams.set('action', 'ping');
@@ -46,8 +46,8 @@ export async function testDriveConnection() {
   throw new Error('Primero pegá la URL /exec de Apps Script y tocá Guardar configuración.');
 }
 
-export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotName, sha256 }) {
-  const cfg = getDriveConfig();
+export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotName, sha256, userId = null }) {
+  const cfg = getDriveConfig(userId);
   if (!cfg.enabled) return null;
 
   const fileBytes = fs.readFileSync(filePath);
@@ -127,8 +127,8 @@ export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotNam
   return null;
 }
 
-export async function downloadSaveFromDrive(driveFileId) {
-  const cfg = getDriveConfig();
+export async function downloadSaveFromDrive(driveFileId, userId = null) {
+  const cfg = getDriveConfig(userId);
   if (!cfg.enabled || !driveFileId) return null;
 
   // Mode 1: Apps Script Bridge

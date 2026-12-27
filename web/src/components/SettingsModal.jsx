@@ -10,9 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { api } from '../api.js';
+import { api, getStoredUser } from '../api.js';
 
 export default function SettingsModal({ onClose, onSaved }) {
+  const activeUser = getStoredUser();
   const [tab, setTab] = useState('general'); // 'general' | 'drive' | 'updates'
   const [settings, setSettings] = useState(null);
   const [serverName, setServerName] = useState('GameFin');
@@ -289,6 +290,21 @@ export default function SettingsModal({ onClose, onSaved }) {
                 prioriza la copia de Google Drive (más segura) y usa el disco local si no hay
                 internet.
               </p>
+
+              {activeUser && (
+                <div className="p-3 rounded-xl bg-jf-cyan/10 border border-jf-cyan/30 text-xs text-slate-200 flex items-center gap-2">
+                  <span
+                    className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                    style={{ backgroundColor: activeUser.avatar_color || '#00a4dc' }}
+                  >
+                    {activeUser.name?.[0]?.toUpperCase() || 'U'}
+                  </span>
+                  <span>
+                    Configuración de Google Drive exclusiva del perfil <strong>{activeUser.name}</strong>.
+                    Otros perfiles usan su propia cuenta de Google Drive y no pueden ver tus partidas.
+                  </span>
+                </div>
+              )}
 
               <label className="flex items-center gap-3 p-3 rounded-xl bg-jf-card border border-jf-border cursor-pointer">
                 <input

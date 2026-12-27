@@ -4,13 +4,13 @@ import path from 'node:path';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { SAVES_DIR } from '../config.js';
-import { getDb } from '../db.js';
+import { getDb, isAdminUser } from '../db.js';
 import { downloadSaveFromDrive, getDriveConfig, uploadSaveToDrive } from '../driveSync.js';
 import { sanitizeFileName } from '../utils/files.js';
 import { getActiveUserId } from './users.js';
 
 export default async function savesRoutes(app) {
-  // List all recent saves across all games (scoped to active user profile if set)
+  // List all recent saves across all games (strictly scoped to active user profile if set)
   app.get('/api/saves', async (req) => {
     const limit = Math.min(Number(req.query?.limit || 50), 200);
     const userId = getActiveUserId(req);
@@ -21,7 +21,7 @@ export default async function savesRoutes(app) {
             SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
             FROM saves s
             JOIN games g ON g.id = s.game_id
-            WHERE s.user_id = ? OR s.user_id IS NULL
+            WHERE s.user_id = ?
             ORDER BY s.created_at DESC, s.id DESC
             LIMIT ?
           `)
@@ -50,7 +50,7 @@ export default async function savesRoutes(app) {
     const saves = userId
       ? db
           .prepare(
-            'SELECT * FROM saves WHERE game_id = ? AND (user_id = ? OR user_id IS NULL) ORDER BY created_at DESC, id DESC'
+            'SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC'
           )
           .all(gameId, userId)
       : db
@@ -59,7 +59,7 @@ export default async function savesRoutes(app) {
     return { game, saves };
   });
 
-  // Upload a new save snapshot: stores on local disk AND mirrors to Google Drive if configured
+  // Upload a new save snapshot: stores on local disk AND mirrors to active profile's Google Drive if configured
   app.post('/api/games/:id/saves', async (req, reply) => {
     const gameId = Number(req.params.id);
     const userId = getActiveUserId(req);
@@ -113,7 +113,7 @@ export default async function savesRoutes(app) {
       return reply.code(400).send({ error: 'No se recibió ningún archivo de partida guardada.' });
     }
 
-    // Mirror to Google Drive (non-fatal if offline; local copy is always safe)
+    // Mirror to active profile's Google Drive (non-fatal if offline; local copy is always safe)
     let driveFileId = '';
     let driveUrl = '';
     let driveError = '';
@@ -124,6 +124,7 @@ export default async function savesRoutes(app) {
         gameTitle: game.title,
         slotName,
         sha256: savedFile.sha256,
+        userId,
       });
       if (driveRes) {
         driveFileId = driveRes.drive_file_id || '';
@@ -161,24 +162,29 @@ export default async function savesRoutes(app) {
     });
   });
 
-  // Download a save snapshot: prefers Google Drive when configured & available, falls back to local disk
+  // Download a save snapshot: prefers profile's Google Drive when configured & available, falls back to local disk
   app.get('/api/saves/:saveId/download', async (req, reply) => {
     const saveId = Number(req.params.saveId);
+    const userId = getActiveUserId(req);
     const sourcePref = req.query?.source || 'auto'; // 'auto' | 'drive' | 'local'
     const db = getDb();
     const save = db.prepare('SELECT * FROM saves WHERE id = ?').get(saveId);
     if (!save) {
       return reply.code(404).send({ error: 'Partida guardada no encontrada.' });
     }
+    if (userId && save.user_id && Number(save.user_id) !== userId) {
+      return reply.code(403).send({ error: 'Esta partida pertenece a otro perfil.' });
+    }
+    const effectiveUid = userId || save.user_id || null;
 
-    const driveCfg = getDriveConfig();
+    const driveCfg = getDriveConfig(effectiveUid);
     const shouldTryDrive =
       save.drive_file_id &&
       (sourcePref === 'drive' || (sourcePref === 'auto' && driveCfg.enabled && driveCfg.preferDrive));
 
     if (shouldTryDrive) {
       try {
-        const buffer = await downloadSaveFromDrive(save.drive_file_id);
+        const buffer = await downloadSaveFromDrive(save.drive_file_id, effectiveUid);
         if (buffer) {
           reply.header('X-GameFin-Source', 'google-drive');
           reply.header('Content-Type', 'application/octet-stream');
@@ -215,10 +221,14 @@ export default async function savesRoutes(app) {
   // Delete a save snapshot
   app.delete('/api/saves/:saveId', async (req, reply) => {
     const saveId = Number(req.params.saveId);
+    const userId = getActiveUserId(req);
     const db = getDb();
     const save = db.prepare('SELECT * FROM saves WHERE id = ?').get(saveId);
     if (!save) {
       return reply.code(404).send({ error: 'Partida guardada no encontrada.' });
+    }
+    if (userId && save.user_id && Number(save.user_id) !== userId && !isAdminUser(userId)) {
+      return reply.code(403).send({ error: 'No podés borrar una partida de otro perfil.' });
     }
     try {
       if (fs.existsSync(save.stored_path)) fs.unlinkSync(save.stored_path);

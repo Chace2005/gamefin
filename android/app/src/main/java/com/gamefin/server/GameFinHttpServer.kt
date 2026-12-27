@@ -114,58 +114,65 @@ class GameFinHttpServer(
                 }
 
                 get("/api/settings") {
-                    call.respondJson(serializeSettings())
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    call.respondJson(serializeSettings(uid))
                 }
 
                 put("/api/settings") {
                     if (!call.checkLanPin()) return@put
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    val isAdminOrGlobal = uid == null || db.isAdminUser(uid)
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
-                    if (body.has("server_name")) {
-                        val name = body.optString("server_name", "").trim()
-                        if (name.isNotEmpty()) db.setSetting("server_name", name)
+                    if (isAdminOrGlobal) {
+                        if (body.has("server_name")) {
+                            val name = body.optString("server_name", "").trim()
+                            if (name.isNotEmpty()) db.setSetting("server_name", name)
+                        }
+                        if (body.has("lan_pin")) {
+                            db.setSetting("lan_pin", body.optString("lan_pin", "").trim())
+                        }
+                        if (body.has("github_repo")) {
+                            val repo = body.optString("github_repo", "").trim()
+                            if (repo.isNotEmpty()) db.setSetting("github_repo", repo)
+                        }
+                        if (body.has("steam_api_key")) {
+                            db.setSetting("steam_api_key", body.optString("steam_api_key", "").trim())
+                        }
+                        if (body.has("rawg_api_key")) {
+                            db.setSetting("rawg_api_key", body.optString("rawg_api_key", "").trim())
+                        }
+                        if (body.has("steamgriddb_api_key")) {
+                            db.setSetting("steamgriddb_api_key", body.optString("steamgriddb_api_key", "").trim())
+                        }
                     }
-                    if (body.has("lan_pin")) {
-                        db.setSetting("lan_pin", body.optString("lan_pin", "").trim())
-                    }
-                    if (body.has("github_repo")) {
-                        val repo = body.optString("github_repo", "").trim()
-                        if (repo.isNotEmpty()) db.setSetting("github_repo", repo)
-                    }
-                    if (body.has("steam_api_key")) {
-                        db.setSetting("steam_api_key", body.optString("steam_api_key", "").trim())
-                    }
-                    if (body.has("rawg_api_key")) {
-                        db.setSetting("rawg_api_key", body.optString("rawg_api_key", "").trim())
-                    }
-                    if (body.has("steamgriddb_api_key")) {
-                        db.setSetting("steamgriddb_api_key", body.optString("steamgriddb_api_key", "").trim())
-                    }
+                    // Google Drive configuration is strictly per-profile!
                     if (body.has("drive_enabled")) {
-                        db.setSetting("drive_enabled", if (body.optBoolean("drive_enabled", false)) "1" else "0")
+                        db.setUserSetting(uid, "drive_enabled", if (body.optBoolean("drive_enabled", false)) "1" else "0")
                     }
                     if (body.has("drive_prefer_restore")) {
-                        db.setSetting("drive_prefer_restore", if (body.optBoolean("drive_prefer_restore", true)) "1" else "0")
+                        db.setUserSetting(uid, "drive_prefer_restore", if (body.optBoolean("drive_prefer_restore", true)) "1" else "0")
                     }
                     if (body.has("drive_bridge_url")) {
-                        db.setSetting("drive_bridge_url", body.optString("drive_bridge_url", "").trim())
+                        db.setUserSetting(uid, "drive_bridge_url", body.optString("drive_bridge_url", "").trim())
                     }
                     if (body.has("drive_bridge_secret")) {
                         val sec = body.optString("drive_bridge_secret", "").trim()
-                        if (sec.isNotEmpty()) db.setSetting("drive_bridge_secret", sec)
+                        if (sec.isNotEmpty()) db.setUserSetting(uid, "drive_bridge_secret", sec)
                     }
                     if (body.has("drive_oauth_token")) {
                         val tok = body.optString("drive_oauth_token", "").trim()
-                        if (tok.isNotEmpty()) db.setSetting("drive_oauth_token", tok)
+                        if (tok.isNotEmpty()) db.setUserSetting(uid, "drive_oauth_token", tok)
                     }
                     if (body.has("drive_folder_id")) {
-                        db.setSetting("drive_folder_id", body.optString("drive_folder_id", "").trim())
+                        db.setUserSetting(uid, "drive_folder_id", body.optString("drive_folder_id", "").trim())
                     }
-                    call.respondJson(serializeSettings())
+                    call.respondJson(serializeSettings(uid))
                 }
 
                 post("/api/drive/test") {
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     try {
-                        val res = DriveSyncManager.testConnection(db)
+                        val res = DriveSyncManager.testConnection(db, uid)
                         call.respondJson(res)
                     } catch (e: Exception) {
                         call.respondJson(JSONObject().put("error", e.message ?: "Error conectando con Google Drive"), HttpStatusCode.BadRequest)
@@ -173,12 +180,13 @@ class GameFinHttpServer(
                 }
 
                 post("/api/drive/sync-all") {
-                    val cfg = DriveSyncManager.getConfig(db)
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    val cfg = DriveSyncManager.getConfig(db, uid)
                     if (!cfg.enabled || (cfg.bridgeUrl.isBlank() && cfg.oauthToken.isBlank())) {
                         call.respondJson(JSONObject().put("error", "Activá Google Drive y guardá la URL /exec primero."), HttpStatusCode.BadRequest)
                         return@post
                     }
-                    val saves = db.listAllSaves(200, null)
+                    val saves = db.listAllSaves(200, uid)
                     var synced = 0
                     var skipped = 0
                     val errors = JSONArray()
@@ -188,7 +196,7 @@ class GameFinHttpServer(
                             skipped++
                             continue
                         }
-                        val localPath = s.optString("storage_path", "")
+                        val localPath = s.optString("stored_path", s.optString("storage_path", ""))
                         val file = File(localPath)
                         if (localPath.isBlank() || !file.exists()) {
                             skipped++
@@ -201,7 +209,8 @@ class GameFinHttpServer(
                                 fileName = s.optString("file_name", file.name),
                                 gameTitle = s.optString("game_title", "Juego_${s.optLong("game_id")}"),
                                 slotName = s.optString("slot_name", "Principal"),
-                                sha256 = s.optString("sha256", "")
+                                sha256 = s.optString("sha256", ""),
+                                userId = uid
                             )
                             if (uploaded != null && uploaded.first.isNotBlank()) {
                                 db.updateSaveDriveLink(s.getLong("id"), uploaded.first, uploaded.second)
@@ -424,17 +433,27 @@ class GameFinHttpServer(
 
                 // External / Non-Server Games (Catalog + Cloud Saves only)
                 post("/api/games/external") {
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     if (body.optString("title", "").trim().isEmpty()) {
                         call.respondJson(JSONObject().put("error", "El título del juego es obligatorio."), HttpStatusCode.BadRequest)
                         return@post
                     }
-                    val created = db.createExternalGame(body)
+                    val created = db.createExternalGame(body, uid)
                     call.respondJson(JSONObject().put("game", created), HttpStatusCode.Created)
                 }
 
                 delete("/api/games/{id}") {
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    val existing = db.getGameRow(id)
+                    if (existing != null && uid != null && !db.isAdminUser(uid)) {
+                        val ownerId = if (existing.isNull("owner_user_id")) null else existing.optLong("owner_user_id", 0L).takeIf { it > 0L }
+                        if (ownerId != null && ownerId != uid) {
+                            call.respondJson(JSONObject().put("error", "Este juego externo pertenece a otro perfil."), HttpStatusCode.Forbidden)
+                            return@delete
+                        }
+                    }
                     if (db.deleteGame(id) == 0) {
                         call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
                     } else {
@@ -1130,7 +1149,7 @@ class GameFinHttpServer(
                     var driveError = ""
                     try {
                         val res = DriveSyncManager.uploadSave(
-                            db, File(storedPath), origName, game.optString("title", "Game"), slotName, sha256
+                            db, File(storedPath), origName, game.optString("title", "Game"), slotName, sha256, uid
                         )
                         if (res != null) {
                             driveFileId = res.first
@@ -1155,22 +1174,29 @@ class GameFinHttpServer(
 
                 get("/api/saves/{saveId}/download") {
                     val saveId = call.parameters["saveId"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val sourcePref = call.request.queryParameters["source"] ?: "auto"
                     val save = db.getSave(saveId)
                     if (save == null) {
                         call.respondJson(JSONObject().put("error", "Partida guardada no encontrada."), HttpStatusCode.NotFound)
                         return@get
                     }
+                    val saveOwnerId = if (save.isNull("user_id")) null else save.optLong("user_id", 0L).takeIf { it > 0L }
+                    if (uid != null && saveOwnerId != null && saveOwnerId != uid) {
+                        call.respondJson(JSONObject().put("error", "Esta partida pertenece a otro perfil."), HttpStatusCode.Forbidden)
+                        return@get
+                    }
+                    val effectiveUid = uid ?: saveOwnerId
 
                     val driveId = save.optString("drive_file_id", "")
-                    val driveCfg = DriveSyncManager.getConfig(db)
+                    val driveCfg = DriveSyncManager.getConfig(db, effectiveUid)
                     val shouldTryDrive = driveId.isNotEmpty() &&
                         (sourcePref == "drive" || (sourcePref == "auto" && driveCfg.enabled && driveCfg.preferRestore))
 
                     val fileName = save.optString("file_name", "save.zip")
                     if (shouldTryDrive) {
                         try {
-                            val bytes = DriveSyncManager.downloadSave(db, driveId)
+                            val bytes = DriveSyncManager.downloadSave(db, driveId, effectiveUid)
                             if (bytes != null) {
                                 call.response.header("X-GameFin-Source", "google-drive")
                                 call.response.header(
@@ -1203,9 +1229,15 @@ class GameFinHttpServer(
 
                 delete("/api/saves/{saveId}") {
                     val saveId = call.parameters["saveId"]?.toLongOrNull() ?: 0L
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
                     val save = db.getSave(saveId)
                     if (save == null) {
                         call.respondJson(JSONObject().put("error", "Partida guardada no encontrada."), HttpStatusCode.NotFound)
+                        return@delete
+                    }
+                    val saveOwnerId = if (save.isNull("user_id")) null else save.optLong("user_id", 0L).takeIf { it > 0L }
+                    if (uid != null && saveOwnerId != null && saveOwnerId != uid && !db.isAdminUser(uid)) {
+                        call.respondJson(JSONObject().put("error", "No podés borrar una partida de otro perfil."), HttpStatusCode.Forbidden)
                         return@delete
                     }
                     runCatching { File(save.getString("stored_path")).delete() }
@@ -1439,8 +1471,8 @@ class GameFinHttpServer(
     private fun sanitizeFileName(name: String): String =
         name.replace(Regex("[^a-zA-Z0-9._\\-\\s]"), "_").replace(Regex("\\s+"), "_").take(120).ifBlank { "file" }
 
-    private fun serializeSettings(): JSONObject {
-        val drive = DriveSyncManager.getConfig(db)
+    private fun serializeSettings(userId: Long? = null): JSONObject {
+        val drive = DriveSyncManager.getConfig(db, userId)
         return JSONObject().apply {
             put("server_name", db.getSetting("server_name", "GameFin Android"))
             put("version", GitHubUpdater.CURRENT_VERSION)
@@ -1457,6 +1489,7 @@ class GameFinHttpServer(
             put("has_drive_bridge_secret", drive.bridgeSecret.isNotBlank())
             put("has_drive_oauth_token", drive.oauthToken.isNotBlank())
             put("drive_folder_id", drive.folderId)
+            put("drive_user_id", userId ?: JSONObject.NULL)
             put("lan_pin_enabled", db.getSetting("lan_pin", "").isNotBlank())
         }
     }

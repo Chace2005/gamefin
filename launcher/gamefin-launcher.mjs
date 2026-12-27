@@ -11,6 +11,8 @@ import {
   detectSaveConflict,
   expandSavePath,
   extractVersionTag,
+  getActiveProfileFromConfig,
+  getRegistryPathForActiveProfile,
   isMachineConfigFile,
   listPendingSaves,
   pruneLocalSaveBackups,
@@ -37,13 +39,32 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.12.0';
+const LAUNCHER_VERSION = '0.13.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
-const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
 const EMULATORS_PATH = path.join(STATE_DIR, 'emulators.json');
 const CONFIG_PATH = path.join(STATE_DIR, 'launcher-config.json');
+
+function getActiveRegistryPath() {
+  return getRegistryPathForActiveProfile();
+}
+
+// Automatically attach active profile X-GameFin-User & optional X-GameFin-Pin to GameFin server fetches
+const _origLauncherFetch = globalThis.fetch;
+globalThis.fetch = function launcherGameFinFetch(input, init = {}) {
+  const urlStr = typeof input === 'string' ? input : (input?.url || '');
+  if (urlStr.includes('/api/')) {
+    const prof = getActiveProfileFromConfig();
+    if (prof.id || prof.lanPin) {
+      const hdrs = new Headers(init?.headers || (typeof input !== 'string' ? input?.headers : undefined));
+      if (prof.id && !hdrs.has('X-GameFin-User')) hdrs.set('X-GameFin-User', String(prof.id));
+      if (prof.lanPin && !hdrs.has('X-GameFin-Pin')) hdrs.set('X-GameFin-Pin', prof.lanPin);
+      return _origLauncherFetch(input, { ...init, headers: hdrs });
+    }
+  }
+  return _origLauncherFetch(input, init);
+};
 
 function readJson(p, fallback = {}) {
   try {
@@ -1058,6 +1079,7 @@ const HTML_UI = `<!doctype html>
       </div>
 
       <div class="status-bar">
+        <button id="profileBadgeBtn" class="tb-pill" onclick="openProfileModal()" title="Cambiar de perfil (saves, juegos externos y Google Drive separados)">👤 Perfil</button>
         <button id="pendingSyncBtn" class="tb-pill" style="display:none;background:rgba(245,158,11,0.22);border-color:rgba(245,158,11,0.55);color:#fde68a;font-weight:700" onclick="flushPendingSaves(true)" title="Partidas guardadas offline esperando subir a la nube">☁ 0 pendientes</button>
         <button id="updateBadgeBtn" class="tb-pill" style="display:none;background:linear-gradient(135deg,#059669,#00a4dc);color:#fff;font-weight:700" onclick="openModal('serverModal')" title="Nueva actualización de GameFin Duo disponible">⬆ Actualizar</button>
         <span id="tabletBattery" class="battery-box" style="display:none"></span>
@@ -1643,6 +1665,31 @@ const HTML_UI = `<!doctype html>
     </div>
   </div>
 
+  <!-- Profile Switcher Modal (Isolated Saves, External Games & Google Drive per Profile) -->
+  <div id="profileModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
+    <div class="modal" style="width:min(560px,94vw)">
+      <div class="modal-header">
+        <h2>👤 Perfiles de GameFin</h2>
+        <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
+      </div>
+      <div class="modal-body" style="gap:12px">
+        <p style="font-size:12px;color:var(--hyb-muted);margin:0">
+          Cada perfil tiene sus propias <strong>partidas guardadas</strong>, sus propios <strong>juegos externos</strong>, su propia <strong>lista de instalados</strong> y su propio <strong>Google Drive</strong>.
+        </p>
+        <div id="profileList" style="display:flex;flex-direction:column;gap:8px"></div>
+        <div id="profileMsg" style="font-size:12px;color:#34d399"></div>
+        <div style="border-top:1px solid var(--hyb-separator);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+          <strong style="font-size:13px;color:var(--hyb-cyan)">➕ Crear nuevo perfil</strong>
+          <div class="field-row" style="flex-wrap:wrap">
+            <input id="newProfileName" type="text" placeholder="Nombre (ej: Invitado)" style="min-width:160px" />
+            <input id="newProfilePin" type="password" placeholder="PIN (opcional)" style="max-width:140px" />
+            <button class="action-btn" onclick="createLauncherProfile()">Crear</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <script>
     let state = {
       server: '',
@@ -1988,6 +2035,120 @@ const HTML_UI = `<!doctype html>
           '✓ Limpieza completa — Local: ' + localCount + ' archivo(s) (' + localFreed + ') • Servidor: ' + srvCount + ' archivo(s) (' + srvFreed + ').';
       } catch (err) {
         if (msg) msg.textContent = '✖ ' + err.message;
+      }
+    }
+
+    async function loadActiveProfileBadge() {
+      const btn = document.getElementById('profileBadgeBtn');
+      if (!btn) return;
+      try {
+        const res = await api('/launcher/api/profiles');
+        const active = res.activeUser;
+        if (active && active.id) {
+          btn.innerHTML =
+            '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + escHtml(active.avatar_color || '#00a4dc') + ';margin-right:6px"></span>' +
+            escHtml(active.name || ('Perfil #' + active.id));
+        } else {
+          btn.textContent = '👤 Perfil';
+        }
+      } catch {}
+    }
+
+    async function openProfileModal() {
+      openModal('profileModal');
+      const listEl = document.getElementById('profileList');
+      const msgEl = document.getElementById('profileMsg');
+      if (msgEl) msgEl.textContent = '';
+      if (listEl) listEl.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">Cargando perfiles del servidor...</span>';
+      try {
+        const res = await api('/launcher/api/profiles');
+        if (res.error) {
+          if (listEl) listEl.innerHTML = '<span style="font-size:12px;color:#f87171">✖ ' + escHtml(res.error) + '</span>';
+          return;
+        }
+        const users = res.users || [];
+        const activeId = res.activeUser?.id || null;
+        window._launcherProfiles = users;
+        if (!users.length) {
+          listEl.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">Todavía no hay perfiles creados. Creá el primero abajo (será Admin y heredará tus partidas y Google Drive actuales).</span>';
+          return;
+        }
+        listEl.innerHTML = users.map((u, idx) => {
+          const isCur = Number(activeId) === Number(u.id);
+          return '<button type="button" onclick="selectLauncherProfile(' + idx + ')" style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 14px;border-radius:12px;border:1px solid ' +
+            (isCur ? 'var(--hyb-cyan)' : 'var(--hyb-separator)') + ';background:' +
+            (isCur ? 'rgba(0,164,220,0.16)' : 'var(--hyb-bg)') + ';color:var(--hyb-fg);cursor:pointer;width:100%;text-align:left">' +
+            '<div style="display:flex;align-items:center;gap:10px">' +
+              '<span style="width:32px;height:32px;border-radius:50%;background:' + escHtml(u.avatar_color || '#00a4dc') + ';display:flex;align-items:center;justify-content:center;font-weight:800;color:#fff">' + escHtml((u.name || 'U')[0].toUpperCase()) + '</span>' +
+              '<div><strong>' + escHtml(u.name) + '</strong>' +
+              (u.is_admin ? ' <span style="font-size:11px;color:#34d399">(Admin)</span>' : '') +
+              '<div style="font-size:11px;color:var(--hyb-muted)">' + (u.has_pin ? '🔒 Protegido con PIN' : 'Sin PIN') + '</div></div>' +
+            '</div>' +
+            '<span style="font-size:12px;font-weight:700;color:' + (isCur ? 'var(--hyb-cyan)' : 'var(--hyb-muted)') + '">' + (isCur ? '✓ Activo' : 'Usar') + '</span>' +
+          '</button>';
+        }).join('');
+      } catch (err) {
+        if (listEl) listEl.innerHTML = '<span style="font-size:12px;color:#f87171">✖ ' + escHtml(err.message) + '</span>';
+      }
+    }
+
+    async function selectLauncherProfile(idx) {
+      const u = (window._launcherProfiles || [])[idx];
+      if (!u) return;
+      const msgEl = document.getElementById('profileMsg');
+      let pin = '';
+      if (u.has_pin) {
+        const entered = prompt('Ingresá el PIN del perfil "' + u.name + '":', '');
+        if (entered === null) return;
+        pin = entered.trim();
+      }
+      if (msgEl) msgEl.textContent = 'Verificando perfil...';
+      try {
+        const res = await api('/launcher/api/profiles/select', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: u.id, pin }),
+        });
+        if (res.error) {
+          if (msgEl) msgEl.textContent = '✖ ' + res.error;
+          return;
+        }
+        closeModals();
+        await loadActiveProfileBadge();
+        await loadGames();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = '✖ ' + err.message;
+      }
+    }
+
+    async function createLauncherProfile() {
+      const nameEl = document.getElementById('newProfileName');
+      const pinEl = document.getElementById('newProfilePin');
+      const msgEl = document.getElementById('profileMsg');
+      const name = nameEl ? nameEl.value.trim() : '';
+      const pin = pinEl ? pinEl.value.trim() : '';
+      if (!name) {
+        if (msgEl) msgEl.textContent = '⚠ Escribí un nombre para el perfil.';
+        return;
+      }
+      const colors = ['#00a4dc', '#10b981', '#8b5cf6', '#f59e0b', '#ec4899', '#ef4444'];
+      const color = colors[Math.floor(Math.random() * colors.length)];
+      try {
+        const res = await api('/launcher/api/profiles/create', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name, pin, avatar_color: color }),
+        });
+        if (res.error) {
+          if (msgEl) msgEl.textContent = '✖ ' + res.error;
+          return;
+        }
+        if (nameEl) nameEl.value = '';
+        if (pinEl) pinEl.value = '';
+        if (msgEl) msgEl.textContent = '✓ Perfil "' + name + '" creado. Tocá sobre él para activarlo.';
+        openProfileModal();
+      } catch (err) {
+        if (msgEl) msgEl.textContent = '✖ ' + err.message;
       }
     }
 
@@ -2396,6 +2557,7 @@ const HTML_UI = `<!doctype html>
           batEl.style.display = 'none';
         }
         refreshPendingSavesUi(true);
+        loadActiveProfileBadge();
       } catch {
         document.getElementById('onlineDot').classList.add('offline');
         document.getElementById('serverUrlLabel').textContent = 'Sin conexión — tocá para configurar';
@@ -4103,7 +4265,7 @@ async function collectFilesRecursive(rootDir) {
 }
 
 function startMoveInstallTask(gameId, rawTargetBaseDir) {
-  const reg = readJson(REGISTRY_PATH, {});
+  const reg = readJson(getActiveRegistryPath(), {});
   const entry = reg[String(gameId)];
   if (!entry || !entry.dir) {
     return { error: 'Este juego no está instalado localmente.' };
@@ -4186,7 +4348,7 @@ function startMoveInstallTask(gameId, rawTargetBaseDir) {
       }
 
       // Update installed.json registry with new dir and updated exe path
-      const freshReg = readJson(REGISTRY_PATH, {});
+      const freshReg = readJson(getActiveRegistryPath(), {});
       const cur = freshReg[String(gameId)] || entry;
       let newExe = cur.exe || '';
       if (newExe) {
@@ -4202,7 +4364,7 @@ function startMoveInstallTask(gameId, rawTargetBaseDir) {
         exe: newExe,
         updatedAt: new Date().toISOString(),
       };
-      writeJson(REGISTRY_PATH, freshReg);
+      writeJson(getActiveRegistryPath(), freshReg);
 
       task.percent = 100;
       task.exitCode = 0;
@@ -4311,7 +4473,7 @@ async function mountIsoNative(isoPath) {
 }
 
 function startPackZipTask(gameId, rawOutputDir, storeOnly = false, rawVersion = '') {
-  const reg = readJson(REGISTRY_PATH, {});
+  const reg = readJson(getActiveRegistryPath(), {});
   const entry = reg[String(gameId)];
   if (!entry || !entry.dir) {
     return { error: 'Este juego no está instalado localmente.' };
@@ -4730,7 +4892,7 @@ function dirSizeBytesSync(dir) {
 }
 
 function findLocalBackupsForGame(gameId, serverSaveHint = '') {
-  const entry = readJson(REGISTRY_PATH, {})[String(gameId)] || null;
+  const entry = readJson(getActiveRegistryPath(), {})[String(gameId)] || null;
   const rawHints = new Set();
   if (entry?.savePath) rawHints.add(entry.savePath);
   if (serverSaveHint) rawHints.add(serverSaveHint);
@@ -4990,7 +5152,7 @@ function startUploadZipTask(rawZipPath, libraryId) {
 }
 
 function startPackAndUploadTask(gameId, libraryId, storeOnly = false, rawVersion = '', deleteAfter = true) {
-  const reg = readJson(REGISTRY_PATH, {});
+  const reg = readJson(getActiveRegistryPath(), {});
   const entry = reg[String(gameId)];
   if (!entry || !entry.dir) return { error: 'Este juego no está instalado localmente.' };
   const srcDir = path.resolve(entry.dir);
@@ -5159,9 +5321,72 @@ const server = http.createServer(async (req, res) => {
         activeServer: cachedRoute.url || cfg.server || cfg.tailscaleServer || '',
         viaTailscale: cachedRoute.viaTailscale,
         installDir: getDefaultInstallDir(cfg),
-        installed: readJson(REGISTRY_PATH, {}),
+        installed: readJson(getActiveRegistryPath(), {}),
         emulators: readJson(EMULATORS_PATH, {}),
+        activeUser: getActiveProfileFromConfig(),
       });
+    }
+    if (url.pathname === '/launcher/api/profiles' && req.method === 'GET') {
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      const activeUser = getActiveProfileFromConfig();
+      if (!route.url) return json({ error: 'Servidor GameFin no conectado', users: [], activeUser }, 502);
+      try {
+        const r = await fetch(`${route.url}/api/users`, { signal: AbortSignal.timeout(5000) });
+        const data = await r.json();
+        return json({ users: data.users || [], activeUser });
+      } catch (err) {
+        return json({ error: err.message, users: [], activeUser }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/profiles/select' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor GameFin no conectado' }, 502);
+      try {
+        const r = await fetch(`${route.url}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ user_id: Number(body.user_id), pin: String(body.pin || '') }),
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = await r.json();
+        if (!r.ok || data.error || !data.user) {
+          return json({ error: data.error || 'PIN incorrecto.' }, r.status || 401);
+        }
+        cfg.activeUserId = data.user.id;
+        cfg.activeUserName = data.user.name;
+        cfg.activeUserColor = data.user.avatar_color || '#00a4dc';
+        cfg.activeUserIsAdmin = Boolean(data.user.is_admin);
+        writeJson(CONFIG_PATH, cfg);
+        return json({ ok: true, user: data.user });
+      } catch (err) {
+        return json({ error: err.message }, 502);
+      }
+    }
+    if (url.pathname === '/launcher/api/profiles/create' && req.method === 'POST') {
+      const body = await readBody(req);
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor GameFin no conectado' }, 502);
+      try {
+        const r = await fetch(`${route.url}/api/users`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: String(body.name || '').trim(),
+            pin: String(body.pin || '').trim(),
+            avatar_color: String(body.avatar_color || '#00a4dc'),
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        const data = await r.json();
+        if (!r.ok || data.error) return json({ error: data.error || 'Error creando perfil.' }, r.status || 400);
+        return json({ ok: true, user: data.user });
+      } catch (err) {
+        return json({ error: err.message }, 502);
+      }
     }
     if (url.pathname === '/launcher/api/install-dir' && req.method === 'POST') {
       const body = await readBody(req);
@@ -5347,7 +5572,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname.startsWith('/launcher/api/install-extras/') && req.method === 'GET') {
       const id = url.pathname.split('/').pop();
-      const entry = readJson(REGISTRY_PATH, {})[String(id)];
+      const entry = readJson(getActiveRegistryPath(), {})[String(id)];
       if (!entry?.dir) return json({ isos: [], subfolders: [] });
       return json(inspectInstallExtras(entry.dir));
     }
@@ -5382,7 +5607,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/launcher/api/games') {
       const cfg = readJson(CONFIG_PATH, {});
       const route = await resolveActiveServer(cfg);
-      const localInstalled = readJson(REGISTRY_PATH, {});
+      const localInstalled = readJson(getActiveRegistryPath(), {});
       if (!route.url) return json({ games: [], installed: localInstalled, otherDevices: {} });
       const myHost = os.hostname();
       // Report our installed games in background so other PCs/Bazzite know what we have
@@ -5536,7 +5761,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readBody(req);
       const exe = String(body.exe || '').trim();
       if (!body.gameId || !exe) return json({ error: 'Falta gameId o ruta del ejecutable.' }, 400);
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       reg[String(body.gameId)] = {
         title: body.title || `Juego #${body.gameId}`,
         dir: path.dirname(exe),
@@ -5545,23 +5770,23 @@ const server = http.createServer(async (req, res) => {
         external: true,
         updatedAt: new Date().toISOString(),
       };
-      writeJson(REGISTRY_PATH, reg);
+      writeJson(getActiveRegistryPath(), reg);
       return json({ ok: true, entry: reg[String(body.gameId)] });
     }
     if (url.pathname.startsWith('/launcher/api/uninstall/') && req.method === 'DELETE') {
       const id = url.pathname.split('/').pop();
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       const entry = reg[id];
       if (entry?.dir && !entry.external && fs.existsSync(entry.dir)) {
         fs.rmSync(entry.dir, { recursive: true, force: true });
       }
       delete reg[id];
-      writeJson(REGISTRY_PATH, reg);
+      writeJson(getActiveRegistryPath(), reg);
       return json({ ok: true });
     }
     if (url.pathname.startsWith('/launcher/api/deps/') && req.method === 'GET') {
       const id = url.pathname.split('/').pop();
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       const entry = reg[id];
       if (!entry?.dir) return json({ error: 'El juego no está instalado localmente todavía.' }, 404);
       const report = analyzeGameDependencies(entry.dir, id);
@@ -5584,7 +5809,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/streaming/sync-sunshine' && req.method === 'POST') {
       const cfg = readJson(CONFIG_PATH, {});
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       const res = syncGamesToSunshine(reg, CLIENT_SCRIPT, cfg.server || '');
       return json(res);
     }
@@ -5666,7 +5891,7 @@ const server = http.createServer(async (req, res) => {
       const id = url.pathname.split('/').pop();
       try {
         const cfg = readJson(CONFIG_PATH, {});
-        const entry = readJson(REGISTRY_PATH, {})[id];
+        const entry = readJson(getActiveRegistryPath(), {})[id];
         if (!cfg.server || !entry) return json({ hasConflict: false, reason: 'not_installed' });
         const r = await fetch(`${cfg.server}/api/games/${id}/saves`, { signal: AbortSignal.timeout(4000) });
         const data = await r.json();
@@ -5728,7 +5953,7 @@ const server = http.createServer(async (req, res) => {
           nodePath: process.execPath,
           steamWrapJsPath,
         });
-        const reg = readJson(REGISTRY_PATH, {});
+        const reg = readJson(getActiveRegistryPath(), {});
         const appEntries = [];
         for (const [gameId, entry] of Object.entries(reg)) {
           if (entry?.store === 'Steam' && entry?.storeId && /^\d+$/.test(String(entry.storeId))) {
@@ -5752,7 +5977,7 @@ const server = http.createServer(async (req, res) => {
           nodePath: process.execPath,
           steamWrapJsPath,
         });
-        const reg = readJson(REGISTRY_PATH, {});
+        const reg = readJson(getActiveRegistryPath(), {});
         const entry = reg[gameId];
         if (!entry) {
           return json({
@@ -5829,7 +6054,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/stores/scan') {
       const result = scanAllInstalledStoreGames();
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       const importedKeys = new Set(
         Object.values(reg)
           .filter((e) => e.storeKey)
@@ -5909,7 +6134,7 @@ const server = http.createServer(async (req, res) => {
       if (!route.url) return json({ error: 'Conectá primero tu servidor GameFin (botón Servidor).' }, 400);
       const serverBase = route.url;
       const games = Array.isArray(body.games) ? body.games : [];
-      const reg = readJson(REGISTRY_PATH, {});
+      const reg = readJson(getActiveRegistryPath(), {});
       const existingByKey = new Map(
         Object.entries(reg)
           .filter(([, e]) => e.storeKey)
@@ -6027,7 +6252,7 @@ const server = http.createServer(async (req, res) => {
           errors.push(`${g.title}: ${err.message}`);
         }
       }
-      writeJson(REGISTRY_PATH, reg);
+      writeJson(getActiveRegistryPath(), reg);
       let sunshineMsg = '';
       if (body.syncSunshine) {
         try {

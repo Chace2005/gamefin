@@ -6,7 +6,7 @@ import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import Fastify from 'fastify';
 import { COVERS_DIR, DATA_DIR, HOST, PORT, WEB_DIST_DIR, ensureDataDirs } from './config.js';
-import { getDb, getSetting, setSetting } from './db.js';
+import { getDb, getSetting, isAdminUser, setSetting, setUserSetting } from './db.js';
 import { getDriveConfig } from './driveSync.js';
 import { DISCOVERY_PORT, getLocalIpv4, startLanDiscoveryResponder } from './lanDiscovery.js';
 import { APP_VERSION, GITHUB_REPO, checkGithubUpdate } from './metadata.js';
@@ -15,7 +15,7 @@ import gamesRoutes from './routes/games.js';
 import librariesRoutes from './routes/libraries.js';
 import savesRoutes from './routes/saves.js';
 import uploadsRoutes from './routes/uploads.js';
-import usersRoutes from './routes/users.js';
+import usersRoutes, { getActiveUserId } from './routes/users.js';
 
 ensureDataDirs();
 getDb();
@@ -37,8 +37,8 @@ await app.register(fastifyStatic, {
   decorateReply: false,
 });
 
-function serializeSettings() {
-  const drive = getDriveConfig();
+function serializeSettings(userId = null) {
+  const drive = getDriveConfig(userId);
   return {
     server_name: getSetting('server_name', 'GameFin'),
     version: APP_VERSION,
@@ -55,6 +55,7 @@ function serializeSettings() {
     has_drive_bridge_secret: Boolean(drive.bridgeSecret),
     has_drive_oauth_token: Boolean(drive.oauthToken),
     drive_folder_id: drive.folderId,
+    drive_user_id: userId || null,
   };
 }
 
@@ -67,84 +68,101 @@ app.get('/api/health', async () => ({
   port: PORT,
 }));
 
-app.get('/api/settings', async () => serializeSettings());
+app.get('/api/settings', async (req) => serializeSettings(getActiveUserId(req)));
 
 app.put('/api/settings', async (req) => {
+  const userId = getActiveUserId(req);
+  const isAdminOrGlobal = !userId || isAdminUser(userId);
   const body = req.body || {};
-  if (typeof body.server_name === 'string' && body.server_name.trim()) {
-    setSetting('server_name', body.server_name.trim());
-  }
-  if (typeof body.github_repo === 'string' && body.github_repo.trim()) {
-    setSetting('github_repo', body.github_repo.trim());
-  }
-  if (typeof body.steam_api_key === 'string') {
-    setSetting('steam_api_key', body.steam_api_key.trim());
-  }
-  if (typeof body.rawg_api_key === 'string') {
-    setSetting('rawg_api_key', body.rawg_api_key.trim());
-  }
-  if (typeof body.steamgriddb_api_key === 'string') {
-    setSetting('steamgriddb_api_key', body.steamgriddb_api_key.trim());
+  if (isAdminOrGlobal) {
+    if (typeof body.server_name === 'string' && body.server_name.trim()) {
+      setSetting('server_name', body.server_name.trim());
+    }
+    if (typeof body.github_repo === 'string' && body.github_repo.trim()) {
+      setSetting('github_repo', body.github_repo.trim());
+    }
+    if (typeof body.steam_api_key === 'string') {
+      setSetting('steam_api_key', body.steam_api_key.trim());
+    }
+    if (typeof body.rawg_api_key === 'string') {
+      setSetting('rawg_api_key', body.rawg_api_key.trim());
+    }
+    if (typeof body.steamgriddb_api_key === 'string') {
+      setSetting('steamgriddb_api_key', body.steamgriddb_api_key.trim());
+    }
   }
   if (typeof body.drive_enabled === 'boolean') {
-    setSetting('drive_enabled', body.drive_enabled ? '1' : '0');
+    setUserSetting(userId, 'drive_enabled', body.drive_enabled ? '1' : '0');
   }
   if (typeof body.drive_prefer_restore === 'boolean') {
-    setSetting('drive_prefer_restore', body.drive_prefer_restore ? '1' : '0');
+    setUserSetting(userId, 'drive_prefer_restore', body.drive_prefer_restore ? '1' : '0');
   }
   if (typeof body.drive_bridge_url === 'string') {
-    setSetting('drive_bridge_url', body.drive_bridge_url.trim());
+    setUserSetting(userId, 'drive_bridge_url', body.drive_bridge_url.trim());
   }
   if (typeof body.drive_bridge_secret === 'string' && body.drive_bridge_secret.trim()) {
-    setSetting('drive_bridge_secret', body.drive_bridge_secret.trim());
+    setUserSetting(userId, 'drive_bridge_secret', body.drive_bridge_secret.trim());
   }
   if (typeof body.drive_oauth_token === 'string' && body.drive_oauth_token.trim()) {
-    setSetting('drive_oauth_token', body.drive_oauth_token.trim());
+    setUserSetting(userId, 'drive_oauth_token', body.drive_oauth_token.trim());
   }
   if (typeof body.drive_folder_id === 'string') {
-    setSetting('drive_folder_id', body.drive_folder_id.trim());
+    setUserSetting(userId, 'drive_folder_id', body.drive_folder_id.trim());
   }
-  return serializeSettings();
+  return serializeSettings(userId);
 });
 
-app.post('/api/drive/test', async (_req, reply) => {
+app.post('/api/drive/test', async (req, reply) => {
   try {
+    const userId = getActiveUserId(req);
     const { testDriveConnection } = await import('./driveSync.js');
-    return await testDriveConnection();
+    return await testDriveConnection(userId);
   } catch (err) {
     return reply.code(400).send({ error: err.message });
   }
 });
 
-app.post('/api/drive/sync-all', async (_req, reply) => {
-  const { getDriveConfig, uploadSaveToDrive } = await import('./driveSync.js');
-  const cfg = getDriveConfig();
+app.post('/api/drive/sync-all', async (req, reply) => {
+  const userId = getActiveUserId(req);
+  const { getDriveConfig: getCfg, uploadSaveToDrive } = await import('./driveSync.js');
+  const cfg = getCfg(userId);
   if (!cfg.enabled || (!cfg.bridgeUrl && !cfg.oauthToken)) {
     return reply.code(400).send({ error: 'Activá Google Drive y guardá la URL /exec primero.' });
   }
   const db = getDb();
-  const rows = db
-    .prepare(
-      `SELECT s.*, g.title AS game_title
-       FROM saves s JOIN games g ON g.id = s.game_id
-       ORDER BY s.created_at DESC LIMIT 200`
-    )
-    .all();
+  const rows = userId
+    ? db
+        .prepare(
+          `SELECT s.*, g.title AS game_title
+           FROM saves s JOIN games g ON g.id = s.game_id
+           WHERE s.user_id = ?
+           ORDER BY s.created_at DESC LIMIT 200`
+        )
+        .all(userId)
+    : db
+        .prepare(
+          `SELECT s.*, g.title AS game_title
+           FROM saves s JOIN games g ON g.id = s.game_id
+           ORDER BY s.created_at DESC LIMIT 200`
+        )
+        .all();
   let synced = 0;
   let skipped = 0;
   const errors = [];
   for (const s of rows) {
-    if (s.drive_file_id || !s.storage_path || !fs.existsSync(s.storage_path)) {
+    const localPath = s.stored_path || s.storage_path || '';
+    if (s.drive_file_id || !localPath || !fs.existsSync(localPath)) {
       skipped += 1;
       continue;
     }
     try {
       const up = await uploadSaveToDrive({
-        filePath: s.storage_path,
+        filePath: localPath,
         fileName: s.file_name,
         gameTitle: s.game_title || `Juego_${s.game_id}`,
         slotName: s.slot_name || 'Principal',
         sha256: s.sha256 || '',
+        userId,
       });
       if (up?.drive_file_id) {
         db.prepare('UPDATE saves SET drive_file_id = ?, drive_url = ? WHERE id = ?').run(

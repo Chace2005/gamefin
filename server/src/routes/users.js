@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { getDb } from '../db.js';
+import { claimLegacyDataForAdmin, getDb } from '../db.js';
 
 function hashPin(pin) {
   if (!pin) return '';
@@ -45,11 +45,16 @@ export default async function usersRoutes(app) {
         )
         .run(name.trim(), hashPin(String(pin).trim()), avatar_color, adminFlag);
 
+      const newId = Number(info.lastInsertRowid);
+      if (count === 0) {
+        claimLegacyDataForAdmin(newId);
+      }
+
       const user = db
         .prepare(
           "SELECT id, name, avatar_color, is_admin, (pin_hash != '') AS has_pin, created_at FROM users WHERE id = ?"
         )
-        .get(Number(info.lastInsertRowid));
+        .get(newId);
       return reply.code(201).send({
         user: { ...user, is_admin: Boolean(user.is_admin), has_pin: Boolean(user.has_pin) },
       });

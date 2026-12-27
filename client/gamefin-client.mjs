@@ -19,6 +19,8 @@ import {
   enqueuePendingSave,
   extractVersionTag,
   fingerprintLocalSave,
+  getActiveProfileFromConfig,
+  getRegistryPathForActiveProfile,
   isMachineConfigFile,
   pruneLocalSaveBackups,
   recordSyncedSave,
@@ -57,6 +59,25 @@ function getPositionalArg(index) {
 }
 
 let SERVER = (getFlag('server', process.env.GAMEFIN_SERVER || '')).replace(/\/$/, '');
+const ACTIVE_PROFILE = getActiveProfileFromConfig();
+const ACTIVE_USER_ID = Number(getFlag('user', String(ACTIVE_PROFILE.id || ''))) || null;
+
+// Automatically attach X-GameFin-User & X-GameFin-Pin to all GameFin server HTTP requests
+const _origFetch = globalThis.fetch;
+globalThis.fetch = function gamefinFetch(input, init = {}) {
+  const urlStr = typeof input === 'string' ? input : (input?.url || '');
+  if (SERVER && urlStr.startsWith(SERVER)) {
+    const hdrs = new Headers(init?.headers || (typeof input !== 'string' ? input?.headers : undefined));
+    if (ACTIVE_USER_ID && !hdrs.has('X-GameFin-User')) {
+      hdrs.set('X-GameFin-User', String(ACTIVE_USER_ID));
+    }
+    if (ACTIVE_PROFILE.lanPin && !hdrs.has('X-GameFin-Pin')) {
+      hdrs.set('X-GameFin-Pin', ACTIVE_PROFILE.lanPin);
+    }
+    return _origFetch(input, { ...init, headers: hdrs });
+  }
+  return _origFetch(input, init);
+};
 
 async function discoverLanServers(timeoutMs = 1200) {
   return new Promise((resolve) => {
@@ -119,7 +140,7 @@ async function ensureServer() {
 }
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
-const REGISTRY_PATH = path.join(STATE_DIR, 'installed.json');
+const REGISTRY_PATH = getRegistryPathForActiveProfile(ACTIVE_PROFILE);
 const EMULATORS_PATH = path.join(STATE_DIR, 'emulators.json');
 
 function loadJsonFile(filePath) {
