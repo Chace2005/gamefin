@@ -238,7 +238,7 @@ export default function App() {
               <PlusCircle className="w-4 h-4" />
               <span className="hidden md:inline">Juego Externo</span>
             </button>
-            {libraries.some((l) => l.kind !== 'external') && (
+            {(!activeUser || activeUser.is_admin) && libraries.some((l) => l.kind !== 'external') && (
               <button
                 onClick={() => setShowUploadModal(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-jf-card hover:bg-jf-border border border-jf-border text-sm font-medium text-slate-100 transition"
@@ -248,13 +248,15 @@ export default function App() {
                 <span className="hidden sm:inline">Subir Juego/DLC</span>
               </button>
             )}
-            <button
-              onClick={() => setShowLibraryModal(true)}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-md shadow-jf-cyan/15"
-            >
-              <FolderPlus className="w-4 h-4" />
-              <span className="hidden sm:inline">Bibliotecas</span>
-            </button>
+            {(!activeUser || activeUser.is_admin) && (
+              <button
+                onClick={() => setShowLibraryModal(true)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition shadow-md shadow-jf-cyan/15"
+              >
+                <FolderPlus className="w-4 h-4" />
+                <span className="hidden sm:inline">Bibliotecas</span>
+              </button>
+            )}
           </div>
         </header>
 

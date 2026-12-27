@@ -472,8 +472,13 @@ class GameFinHttpServer(
                     }
                 }
 
-                // Chunked Upload directly onto external USB library disk
+                // Chunked Upload directly onto external USB library disk (Admin only)
                 post("/api/uploads/init") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede subir juegos al servidor."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     val libId = body.optLong("library_id", 0L)
                     val fileName = body.optString("file_name", "").trim()
@@ -689,6 +694,11 @@ class GameFinHttpServer(
 
                 post("/api/libraries/{id}/upload-game") {
                     if (!call.checkLanPin()) return@post
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede subir juegos al servidor."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     val lib = db.getLibrary(id)
                     if (lib == null) {

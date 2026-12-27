@@ -231,6 +231,12 @@ export default async function librariesRoutes(app) {
   app.post('/api/libraries/:id/upload-game', async (req, reply) => {
     const id = Number(req.params.id);
     const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const rawUid = Number(req.headers['x-gamefin-user'] || req.query?.user_id || 0);
+    const isAdmin = rawUid > 0 && Boolean(db.prepare('SELECT 1 FROM users WHERE id = ? AND is_admin = 1').get(rawUid));
+    if (hasUsers && !isAdmin) {
+      return reply.code(403).send({ error: 'Solo el administrador puede subir juegos al servidor.' });
+    }
     const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
     if (!lib) {
       return reply.code(404).send({ error: 'Biblioteca no encontrada.' });

@@ -2,21 +2,27 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { getDb } from '../db.js';
+import { getDb, isAdminUser } from '../db.js';
 import { scanLibrary } from '../scanner.js';
 import { isSubPath, sanitizeFileName } from '../utils/files.js';
+import { getActiveUserId } from './users.js';
 
 // In-memory active chunked upload sessions
 const activeUploads = new Map();
 
 export default async function uploadsRoutes(app) {
-  // 1. Initialize a chunked upload directly onto the library disk
+  // 1. Initialize a chunked upload directly onto the library disk (Admin only)
   app.post('/api/uploads/init', async (req, reply) => {
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const reqUid = getActiveUserId(req);
+    if (hasUsers && !isAdminUser(reqUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede subir juegos al servidor.' });
+    }
     const { library_id, subfolder = '', file_name, total_size = 0 } = req.body || {};
     if (!library_id || !file_name) {
       return reply.code(400).send({ error: 'Faltan library_id o file_name.' });
     }
-    const db = getDb();
     const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(Number(library_id));
     if (!lib) {
       return reply.code(404).send({ error: 'Biblioteca no encontrada.' });

@@ -39,7 +39,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.13.1';
+const LAUNCHER_VERSION = '0.13.2';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -3312,12 +3312,17 @@ const HTML_UI = `<!doctype html>
       const bar = document.getElementById('optExtrasBar');
       if (!bar) return;
       window._optExtrasPaths = { root: baseDir };
+      const canUploadToServer = !state.activeUser || Boolean(state.activeUser.is_admin);
       const baseBtns = [
         '<button class="action-btn sec" onclick="openLocalFolder(window._optExtrasPaths.root)">📂 Abrir carpeta</button>',
         '<button class="action-btn sec" onclick="packInstalledGameZip()">🗜️ Empaquetar .zip</button>',
-        '<button class="action-btn sec" onclick="packAndUploadGameZip()" title="Empaqueta el juego en .zip, lo sube por Wi-Fi a tu tablet y borra el temporal">📦➜📡 Empaquetar y subir</button>',
-        '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>',
       ];
+      if (canUploadToServer) {
+        baseBtns.push(
+          '<button class="action-btn sec" onclick="packAndUploadGameZip()" title="Empaqueta el juego en .zip, lo sube por Wi-Fi a tu tablet y borra el temporal">📦➜📡 Empaquetar y subir</button>',
+          '<button class="action-btn sec" onclick="uploadZipToServerUi()">📡 Enviar .zip al servidor</button>'
+        );
+      }
       bar.innerHTML = baseBtns.join('');
       try {
         const res = await api('/launcher/api/install-extras/' + gameId);
@@ -5035,7 +5040,11 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
   const cfg = readJson(CONFIG_PATH, {});
   const route = await resolveActiveServer(cfg);
   if (!route.url) throw new Error('No hay servidor GameFin conectado.');
-  const pinHeader = cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {};
+  const prof = getActiveProfileFromConfig();
+  const authHeaders = {
+    ...(cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {}),
+    ...(prof && prof.id ? { 'X-GameFin-User': String(prof.id) } : {}),
+  };
 
   let lastErr = null;
   for (let attempt = 1; attempt <= 3; attempt++) {
@@ -5043,7 +5052,7 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
     try {
       const stRes = await fetch(
         `${route.url}/api/libraries/${encodeURIComponent(String(libraryId))}/upload-status?filename=${encodeURIComponent(filename)}`,
-        { headers: pinHeader, signal: AbortSignal.timeout(5000) }
+        { headers: authHeaders, signal: AbortSignal.timeout(5000) }
       );
       if (stRes.ok) {
         const stData = await stRes.json();
@@ -5072,7 +5081,7 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
               'Content-Type': 'application/octet-stream',
               'Content-Length': String(remainingBytes),
               'X-GameFin-Filename': encodeURIComponent(filename),
-              ...pinHeader,
+              ...authHeaders,
             },
           },
           (resIn) => {
@@ -5461,12 +5470,20 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (url.pathname === '/launcher/api/upload-zip' && req.method === 'POST') {
+      const prof = getActiveProfileFromConfig();
+      if (prof && prof.id && !prof.is_admin) {
+        return json({ error: 'Solo el administrador puede subir juegos al servidor.' }, 403);
+      }
       const body = await readBody(req);
       const r = startUploadZipTask(body.zipPath, body.libraryId);
       if (r.error) return json({ error: r.error }, 400);
       return json({ ok: true, task: r.task });
     }
     if (url.pathname === '/launcher/api/pack-and-upload' && req.method === 'POST') {
+      const prof = getActiveProfileFromConfig();
+      if (prof && prof.id && !prof.is_admin) {
+        return json({ error: 'Solo el administrador puede subir juegos al servidor.' }, 403);
+      }
       const body = await readBody(req);
       const r = startPackAndUploadTask(
         body.gameId,
