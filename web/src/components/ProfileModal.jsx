@@ -4,7 +4,7 @@ import { api } from '../api.js';
 
 const COLORS = ['#00a4dc', '#aa5cc3', '#10b981', '#f59e0b', '#ef4444', '#6366f1'];
 
-export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
+export default function ProfileModal({ activeUser, forceSelect = false, onSelectUser, onClose }) {
   const [users, setUsers] = useState([]);
   const [selectedForPin, setSelectedForPin] = useState(null);
   const [pinInput, setPinInput] = useState('');
@@ -12,6 +12,8 @@ export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
   const [newPin, setNewPin] = useState('');
   const [newColor, setNewColor] = useState(COLORS[0]);
   const [error, setError] = useState('');
+
+  const canManageProfiles = users.length === 0 || Boolean(activeUser?.is_admin);
 
   async function loadUsers() {
     const res = await api.getUsers();
@@ -83,17 +85,19 @@ export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
         <div className="px-6 py-4 border-b border-jf-border flex items-center justify-between">
           <div className="flex items-center gap-2">
             <User className="w-5 h-5 text-jf-cyan" />
-            <h2 className="font-semibold text-lg text-white">Perfiles de Usuario (estilo Jellyfin)</h2>
+            <h2 className="font-semibold text-lg text-white">Perfiles de Usuario</h2>
           </div>
-          <button onClick={onClose} className="text-slate-400 hover:text-white">
-            <X className="w-5 h-5" />
-          </button>
+          {!forceSelect && (
+            <button onClick={onClose} className="text-slate-400 hover:text-white">
+              <X className="w-5 h-5" />
+            </button>
+          )}
         </div>
 
         <div className="p-6 space-y-5 max-h-[85vh] overflow-y-auto">
           <p className="text-xs text-slate-400">
-            Cada perfil mantiene sus propios <strong>Favoritos</strong> y{' '}
-            <strong>Partidas Guardadas</strong> separados, compartiendo el mismo disco de juegos.
+            Cada perfil tiene sus propias <strong>Partidas Guardadas</strong>, sus propios{' '}
+            <strong>Juegos Externos</strong> y su propio <strong>Google Drive</strong>.
           </p>
 
           {error && (
@@ -133,23 +137,6 @@ export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
             </form>
           ) : (
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-              <button
-                onClick={() => {
-                  onSelectUser(null);
-                  onClose();
-                }}
-                className={`p-3 rounded-xl border text-center transition ${
-                  !activeUser
-                    ? 'bg-jf-cyan/15 border-jf-cyan text-white'
-                    : 'bg-jf-card border-jf-border text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                <div className="w-11 h-11 rounded-full mx-auto mb-2 bg-slate-700 flex items-center justify-center font-bold text-white">
-                  *
-                </div>
-                <p className="text-xs font-semibold truncate">Todos / Invitado</p>
-              </button>
-
               {users.map((u) => (
                 <div
                   key={u.id}
@@ -160,16 +147,18 @@ export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
                       : 'bg-jf-card border-jf-border text-slate-200 hover:border-jf-cyan/50'
                   }`}
                 >
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDelete(u);
-                    }}
-                    title="Eliminar perfil"
-                    className="absolute top-2 right-2 text-slate-500 hover:text-red-400"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {canManageProfiles && !u.is_admin && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDelete(u);
+                      }}
+                      title="Eliminar perfil"
+                      className="absolute top-2 right-2 text-slate-500 hover:text-red-400"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                   <div
                     className="w-11 h-11 rounded-full mx-auto mb-2 flex items-center justify-center font-bold text-white text-lg"
                     style={{ backgroundColor: u.avatar_color || '#00a4dc' }}
@@ -180,55 +169,60 @@ export default function ProfileModal({ activeUser, onSelectUser, onClose }) {
                     {u.has_pin && <Lock className="w-3 h-3 text-amber-400" />}
                     {u.name}
                   </p>
+                  {u.is_admin && (
+                    <span className="text-[10px] text-emerald-400 font-medium">Admin</span>
+                  )}
                 </div>
               ))}
             </div>
           )}
 
-          {/* Create new profile */}
-          <form onSubmit={handleCreateUser} className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
-            <h3 className="text-xs font-semibold uppercase text-slate-300 flex items-center gap-1.5">
-              <Plus className="w-3.5 h-3.5 text-jf-cyan" /> Crear nuevo perfil
-            </h3>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                required
-                value={newName}
-                onChange={(e) => setNewName(e.target.value)}
-                placeholder="Nombre (ej: Carlos, Invitado)"
-                className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
-              />
-              <input
-                type="password"
-                value={newPin}
-                onChange={(e) => setNewPin(e.target.value)}
-                placeholder="PIN opcional (ej: 1234)"
-                className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
-              />
-            </div>
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                {COLORS.map((c) => (
-                  <button
-                    key={c}
-                    type="button"
-                    onClick={() => setNewColor(c)}
-                    className={`w-6 h-6 rounded-full border-2 ${
-                      newColor === c ? 'border-white scale-110' : 'border-transparent'
-                    }`}
-                    style={{ backgroundColor: c }}
-                  />
-                ))}
+          {/* Create new profile (Admin only once profiles exist) */}
+          {canManageProfiles && (
+            <form onSubmit={handleCreateUser} className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
+              <h3 className="text-xs font-semibold uppercase text-slate-300 flex items-center gap-1.5">
+                <Plus className="w-3.5 h-3.5 text-jf-cyan" /> Crear nuevo perfil
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  type="text"
+                  required
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  placeholder="Nombre (ej: Carlos, Invitado)"
+                  className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                />
+                <input
+                  type="password"
+                  value={newPin}
+                  onChange={(e) => setNewPin(e.target.value)}
+                  placeholder="PIN opcional (ej: 1234)"
+                  className="px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                />
               </div>
-              <button
-                type="submit"
-                className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-xs font-semibold"
-              >
-                Crear perfil
-              </button>
-            </div>
-          </form>
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5">
+                  {COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      onClick={() => setNewColor(c)}
+                      className={`w-6 h-6 rounded-full border-2 ${
+                        newColor === c ? 'border-white scale-110' : 'border-transparent'
+                      }`}
+                      style={{ backgroundColor: c }}
+                    />
+                  ))}
+                </div>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-xs font-semibold"
+                >
+                  Crear perfil
+                </button>
+              </div>
+            </form>
+          )}
         </div>
       </div>
     </div>

@@ -303,7 +303,8 @@ class GameFinHttpServer(
                 }
 
                 get("/api/stats") {
-                    call.respondJson(db.getStats())
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    call.respondJson(db.getStats(uid))
                 }
 
                 // Tablet System Monitor (Disks, Battery, Temperature)
@@ -364,6 +365,11 @@ class GameFinHttpServer(
                 }
 
                 post("/api/users") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede crear perfiles."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     val name = body.optString("name", "").trim()
                     if (name.isEmpty()) {
@@ -412,6 +418,11 @@ class GameFinHttpServer(
                 }
 
                 delete("/api/users/{id}") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede eliminar perfiles."), HttpStatusCode.Forbidden)
+                        return@delete
+                    }
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
                     if (db.deleteUser(id) == 0) {
                         call.respondJson(JSONObject().put("error", "Perfil no encontrado."), HttpStatusCode.NotFound)
@@ -572,6 +583,11 @@ class GameFinHttpServer(
                 }
 
                 post("/api/libraries") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && reqUid != null && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede agregar bibliotecas."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     val name = body.optString("name", "").trim()
                     val libPath = body.optString("path", "").trim()

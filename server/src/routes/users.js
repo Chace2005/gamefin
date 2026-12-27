@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { claimLegacyDataForAdmin, getDb } from '../db.js';
+import { claimLegacyDataForAdmin, getDb, isAdminUser } from '../db.js';
 
 function hashPin(pin) {
   if (!pin) return '';
@@ -36,6 +36,10 @@ export default async function usersRoutes(app) {
     }
     const db = getDb();
     const count = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
+    const reqUid = getActiveUserId(req);
+    if (count > 0 && !isAdminUser(reqUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede crear perfiles.' });
+    }
     const adminFlag = count === 0 ? 1 : is_admin ? 1 : 0;
 
     try {
@@ -90,6 +94,11 @@ export default async function usersRoutes(app) {
   app.delete('/api/users/:id', async (req, reply) => {
     const id = Number(req.params.id);
     const db = getDb();
+    const reqUid = getActiveUserId(req);
+    const count = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
+    if (count > 0 && !isAdminUser(reqUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede eliminar perfiles.' });
+    }
     const res = db.prepare('DELETE FROM users WHERE id = ?').run(id);
     if (res.changes === 0) {
       return reply.code(404).send({ error: 'Perfil no encontrado.' });

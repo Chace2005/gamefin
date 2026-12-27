@@ -14,7 +14,8 @@ import { api, getStoredUser } from '../api.js';
 
 export default function SettingsModal({ onClose, onSaved }) {
   const activeUser = getStoredUser();
-  const [tab, setTab] = useState('general'); // 'general' | 'drive' | 'updates'
+  const isAdmin = !activeUser || Boolean(activeUser.is_admin);
+  const [tab, setTab] = useState(isAdmin ? 'general' : 'drive'); // 'general' | 'drive' | 'updates'
   const [settings, setSettings] = useState(null);
   const [serverName, setServerName] = useState('GameFin');
   const [steamKey, setSteamKey] = useState('');
@@ -159,16 +160,18 @@ export default function SettingsModal({ onClose, onSaved }) {
 
         {/* Tabs */}
         <div className="px-6 border-b border-jf-border flex gap-5 bg-jf-bg/40 text-sm">
-          <button
-            onClick={() => setTab('general')}
-            className={`py-3 font-medium border-b-2 transition ${
-              tab === 'general'
-                ? 'border-jf-cyan text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            General y Steam
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setTab('general')}
+              className={`py-3 font-medium border-b-2 transition ${
+                tab === 'general'
+                  ? 'border-jf-cyan text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              General y Steam
+            </button>
+          )}
           <button
             onClick={() => setTab('drive')}
             className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
@@ -180,17 +183,19 @@ export default function SettingsModal({ onClose, onSaved }) {
             <Cloud className="w-4 h-4" />
             Google Drive (Saves)
           </button>
-          <button
-            onClick={() => setTab('updates')}
-            className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
-              tab === 'updates'
-                ? 'border-jf-purple text-white'
-                : 'border-transparent text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <RefreshCw className="w-4 h-4" />
-            Actualizaciones y Red LAN
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setTab('updates')}
+              className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+                tab === 'updates'
+                  ? 'border-jf-purple text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <RefreshCw className="w-4 h-4" />
+              Actualizaciones y Red LAN
+            </button>
+          )}
         </div>
 
         <div className="p-6 overflow-y-auto space-y-5">

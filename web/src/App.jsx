@@ -11,9 +11,26 @@ import SettingsModal from './components/SettingsModal.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import UploadGameModal from './components/UploadGameModal.jsx';
 
+function readInitialUser() {
+  try {
+    const hash = window.location.hash || '';
+    if (hash.startsWith('#gf_profile=')) {
+      const b64 = decodeURIComponent(hash.slice('#gf_profile='.length));
+      const parsed = JSON.parse(decodeURIComponent(escape(atob(b64))));
+      if (parsed && parsed.id && parsed.name) {
+        setStoredUser(parsed);
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        return parsed;
+      }
+    }
+  } catch {}
+  return getStoredUser();
+}
+
 export default function App() {
   const [serverName, setServerName] = useState('GameFin');
-  const [activeUser, setActiveUser] = useState(() => getStoredUser());
+  const [activeUser, setActiveUser] = useState(() => readInitialUser());
+  const [forceProfileSelect, setForceProfileSelect] = useState(false);
   const [libraries, setLibraries] = useState([]);
   const [stats, setStats] = useState(null);
   const [systemStatus, setSystemStatus] = useState(null);
@@ -38,17 +55,32 @@ export default function App() {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
 
   const loadMeta = useCallback(async () => {
-    const [libRes, statsRes, settingsRes, sysRes] = await Promise.all([
+    const [libRes, statsRes, settingsRes, sysRes, usersRes] = await Promise.all([
       api.getLibraries(),
       api.getStats(),
       api.getSettings(),
       api.getSystemStatus().catch(() => null),
+      api.getUsers().catch(() => ({ users: [] })),
     ]);
     setLibraries(libRes.libraries || []);
     setStats(statsRes);
     setServerName(settingsRes.server_name || 'GameFin');
     if (sysRes) setSystemStatus(sysRes);
-  }, []);
+    const allUsers = usersRes?.users || [];
+    if (allUsers.length > 0) {
+      const cur = getStoredUser();
+      const valid = cur && allUsers.find((u) => Number(u.id) === Number(cur.id));
+      if (!valid) {
+        setStoredUser(null);
+        setActiveUser(null);
+        setForceProfileSelect(true);
+        setShowProfileModal(true);
+      } else if (Boolean(valid.is_admin) !== Boolean(cur.is_admin)) {
+        setStoredUser(valid);
+        setActiveUser(valid);
+      }
+    }
+  }, [activeUser?.id]);
 
   const loadGames = useCallback(async () => {
     if (activeView === 'saves') return;
@@ -85,6 +117,7 @@ export default function App() {
   function handleSelectUser(user) {
     setStoredUser(user);
     setActiveUser(user);
+    if (user) setForceProfileSelect(false);
   }
 
   async function handleScanAll() {
@@ -229,6 +262,7 @@ export default function App() {
         <div className="p-6 flex-1">
           {activeView === 'saves' ? (
             <SavesView
+              key={activeUser?.id || 'none'}
               onOpenGame={(id) => setSelectedGameId(id)}
               onChanged={loadMeta}
             />
@@ -357,8 +391,9 @@ export default function App() {
       {showProfileModal && (
         <ProfileModal
           activeUser={activeUser}
+          forceSelect={forceProfileSelect}
           onSelectUser={handleSelectUser}
-          onClose={() => setShowProfileModal(false)}
+          onClose={() => { if (!forceProfileSelect) setShowProfileModal(false); }}
         />
       )}
 

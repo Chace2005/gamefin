@@ -39,7 +39,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.13.0';
+const LAUNCHER_VERSION = '0.13.1';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1774,8 +1774,21 @@ const HTML_UI = `<!doctype html>
 
     function openServerWeb() {
       const target = state.activeServer || state.server || state.tailscaleServer;
-      if (target) window.open(target, '_blank');
-      else openModal('serverModal');
+      if (!target) { openModal('serverModal'); return; }
+      let finalUrl = target;
+      try {
+        if (state.activeUser && state.activeUser.id && state.activeUser.name) {
+          const payload = {
+            id: state.activeUser.id,
+            name: state.activeUser.name,
+            avatar_color: state.activeUser.avatar_color || '#00a4dc',
+            is_admin: Boolean(state.activeUser.is_admin),
+          };
+          const b64 = btoa(unescape(encodeURIComponent(JSON.stringify(payload))));
+          finalUrl = target.replace(/#.*$/, '') + '#gf_profile=' + encodeURIComponent(b64);
+        }
+      } catch {}
+      window.open(finalUrl, '_blank');
     }
 
     async function api(url, opts) {
@@ -1796,6 +1809,7 @@ const HTML_UI = `<!doctype html>
       state.activeServer = cfg.activeServer || cfg.server || cfg.tailscaleServer || '';
       state.viaTailscale = Boolean(cfg.viaTailscale);
       state.installed = cfg.installed || {};
+      state.activeUser = cfg.activeUser || null;
       state.emulators = cfg.emulators || {};
       state.installDir = cfg.installDir || '';
       document.getElementById('serverInput').value = state.server;
@@ -2044,6 +2058,7 @@ const HTML_UI = `<!doctype html>
       try {
         const res = await api('/launcher/api/profiles');
         const active = res.activeUser;
+        state.activeUser = active && active.id ? active : null;
         if (active && active.id) {
           btn.innerHTML =
             '<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + escHtml(active.avatar_color || '#00a4dc') + ';margin-right:6px"></span>' +

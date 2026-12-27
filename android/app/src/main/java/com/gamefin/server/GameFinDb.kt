@@ -341,14 +341,24 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     fun deleteLibrary(id: Long): Int =
         writableDatabase.delete("libraries", "id = ?", arrayOf(id.toString()))
 
-    fun getStats(): JSONObject {
+    fun hasAnyUsers(): Boolean {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM users", null).use { c ->
+            return c.moveToFirst() && c.getLong(0) > 0L
+        }
+    }
+
+    fun getStats(userId: Long? = null): JSONObject {
         val db = readableDatabase
+        val usersExist = hasAnyUsers()
         var gamesCount = 0L
         var gamesSize = 0L
-        db.rawQuery(
-            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM games WHERE is_missing = 0",
-            null
-        ).use { c ->
+        val gameSql = if (userId != null) {
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM games WHERE is_missing = 0 AND (game_type != 'external' OR owner_user_id = ?)"
+        } else {
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM games WHERE is_missing = 0"
+        }
+        val gameArgs = if (userId != null) arrayOf(userId.toString()) else null
+        db.rawQuery(gameSql, gameArgs).use { c ->
             if (c.moveToFirst()) {
                 gamesCount = c.getLong(0)
                 gamesSize = c.getLong(1)
@@ -360,10 +370,22 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
         var savesCount = 0L
         var savesSize = 0L
-        db.rawQuery("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM saves", null).use { c ->
-            if (c.moveToFirst()) {
-                savesCount = c.getLong(0)
-                savesSize = c.getLong(1)
+        if (userId != null) {
+            db.rawQuery(
+                "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM saves WHERE user_id = ?",
+                arrayOf(userId.toString())
+            ).use { c ->
+                if (c.moveToFirst()) {
+                    savesCount = c.getLong(0)
+                    savesSize = c.getLong(1)
+                }
+            }
+        } else if (!usersExist) {
+            db.rawQuery("SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM saves", null).use { c ->
+                if (c.moveToFirst()) {
+                    savesCount = c.getLong(0)
+                    savesSize = c.getLong(1)
+                }
             }
         }
         val byType = JSONArray()
@@ -618,6 +640,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
 
     fun listAllSaves(limit: Int, userId: Long? = null): JSONArray {
         val arr = JSONArray()
+        if (userId == null && hasAnyUsers()) return arr
         val sql = if (userId != null) {
             """
             SELECT s.*, g.title AS game_title, g.platform AS game_platform, g.cover_url, g.local_cover_path
@@ -645,6 +668,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
 
     fun listGameSaves(gameId: Long, userId: Long? = null): JSONArray {
         val arr = JSONArray()
+        if (userId == null && hasAnyUsers()) return arr
         val sql = if (userId != null) {
             "SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC"
         } else {

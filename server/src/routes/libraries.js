@@ -307,17 +307,34 @@ export default async function librariesRoutes(app) {
     return { results };
   });
 
-  app.get('/api/stats', async () => {
+  app.get('/api/stats', async (req) => {
     const db = getDb();
-    const games = db
-      .prepare(
-        'SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM games WHERE is_missing = 0'
-      )
-      .get();
+    const rawUid = req.headers['x-gamefin-user'] || req.query?.user_id;
+    const userId = Number.isInteger(Number(rawUid)) && Number(rawUid) > 0 ? Number(rawUid) : null;
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const games = userId
+      ? db
+          .prepare(
+            "SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM games WHERE is_missing = 0 AND (game_type != 'external' OR owner_user_id = ?)"
+          )
+          .get(userId)
+      : db
+          .prepare(
+            'SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM games WHERE is_missing = 0'
+          )
+          .get();
     const libraries = db.prepare('SELECT COUNT(*) as count FROM libraries').get();
-    const saves = db
-      .prepare('SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM saves')
-      .get();
+    const saves = userId
+      ? db
+          .prepare(
+            'SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM saves WHERE user_id = ?'
+          )
+          .get(userId)
+      : hasUsers
+      ? { count: 0, size_bytes: 0 }
+      : db
+          .prepare('SELECT COUNT(*) as count, COALESCE(SUM(size_bytes), 0) as size_bytes FROM saves')
+          .get();
     const byType = db
       .prepare(
         'SELECT game_type, COUNT(*) as count FROM games WHERE is_missing = 0 GROUP BY game_type'

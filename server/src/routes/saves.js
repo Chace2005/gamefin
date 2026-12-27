@@ -15,6 +15,8 @@ export default async function savesRoutes(app) {
     const limit = Math.min(Number(req.query?.limit || 50), 200);
     const userId = getActiveUserId(req);
     const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    if (!userId && hasUsers) return { saves: [] };
     const saves = userId
       ? db
           .prepare(`
@@ -47,6 +49,8 @@ export default async function savesRoutes(app) {
     if (!game) {
       return reply.code(404).send({ error: 'Juego no encontrado.' });
     }
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    if (!userId && hasUsers) return { game, saves: [] };
     const saves = userId
       ? db
           .prepare(

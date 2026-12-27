@@ -115,22 +115,26 @@ export default function Sidebar({
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Bibliotecas
           </span>
-          <button
-            onClick={onOpenLibraryModal}
-            title="Agregar o gestionar bibliotecas"
-            className="text-slate-400 hover:text-jf-cyan transition"
-          >
-            <FolderPlus className="w-4 h-4" />
-          </button>
+          {(!activeUser || activeUser.is_admin) && (
+            <button
+              onClick={onOpenLibraryModal}
+              title="Agregar o gestionar bibliotecas"
+              className="text-slate-400 hover:text-jf-cyan transition"
+            >
+              <FolderPlus className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {libraries.length === 0 ? (
-          <button
-            onClick={onOpenLibraryModal}
-            className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-jf-border text-xs text-slate-400 hover:border-jf-cyan hover:text-jf-cyan transition"
-          >
-            + Agregar carpeta de disco
-          </button>
+          (!activeUser || activeUser.is_admin) && (
+            <button
+              onClick={onOpenLibraryModal}
+              className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-jf-border text-xs text-slate-400 hover:border-jf-cyan hover:text-jf-cyan transition"
+            >
+              + Agregar carpeta de disco
+            </button>
+          )
         ) : (
           libraries.map((lib) => (
             <button
@@ -201,20 +205,23 @@ export default function Sidebar({
         )}
 
         <div className="flex gap-2 pt-1">
-          <button
-            onClick={onScanAll}
-            disabled={scanning}
-            className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-xs font-medium text-slate-200 transition disabled:opacity-50"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin text-jf-cyan' : ''}`} />
-            {scanning ? 'Escaneando...' : 'Escanear'}
-          </button>
+          {(!activeUser || activeUser.is_admin) && (
+            <button
+              onClick={onScanAll}
+              disabled={scanning}
+              className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-xs font-medium text-slate-200 transition disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${scanning ? 'animate-spin text-jf-cyan' : ''}`} />
+              {scanning ? 'Escaneando...' : 'Escanear'}
+            </button>
+          )}
           <button
             onClick={onOpenSettings}
-            title="Ajustes del servidor y cliente"
-            className="px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 hover:text-white transition"
+            title={activeUser && !activeUser.is_admin ? 'Configurar mi Google Drive' : 'Ajustes del servidor y cliente'}
+            className={`${activeUser && !activeUser.is_admin ? 'flex-1 flex items-center justify-center gap-1.5 text-xs font-medium' : ''} px-3 py-2 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 hover:text-white transition`}
           >
             <Settings className="w-4 h-4" />
+            {activeUser && !activeUser.is_admin && <span>Mi Google Drive</span>}
           </button>
         </div>
       </div>
