@@ -5,6 +5,7 @@ import {
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Pencil,
   Plus,
   RefreshCw,
   Trash2,
@@ -451,6 +452,24 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      onClick={async () => {
+                        const next = window.prompt('Nuevo nombre para esta biblioteca:', lib.name);
+                        if (!next || !next.trim() || next.trim() === lib.name) return;
+                        setError('');
+                        try {
+                          await api.renameLibrary(lib.id, next.trim());
+                          setMessage(`✓ Biblioteca renombrada a "${next.trim()}".`);
+                          onChanged();
+                        } catch (err) {
+                          setError(err.message);
+                        }
+                      }}
+                      title="Renombrar biblioteca"
+                      className="p-2 rounded-lg bg-jf-bg hover:bg-jf-border text-slate-300 hover:text-jf-cyan transition"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
                     <button
                       onClick={() => handleScan(lib.id)}
                       disabled={scanningId === lib.id}

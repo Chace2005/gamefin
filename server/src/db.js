@@ -135,6 +135,9 @@ export function getDb() {
   if (!gameCols.includes('owner_user_id')) {
     db.exec('ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE;');
   }
+  if (!gameCols.includes('is_hidden')) {
+    db.exec('ALTER TABLE games ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0;');
+  }
 
   dbInstance = db;
 

@@ -13,7 +13,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
     context,
     File(context.filesDir, "gamefin.db").absolutePath,
     null,
-    5
+    6
 ) {
     val appContext: Context = context.applicationContext
     override fun onConfigure(db: SQLiteDatabase) {
@@ -158,6 +158,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN collection_tag TEXT DEFAULT ''") }
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN sha256 TEXT DEFAULT ''") }
         runCatching { db.execSQL("ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE") }
+        runCatching { db.execSQL("ALTER TABLE games ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0") }
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -217,6 +218,9 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 5) {
             runCatching { db.execSQL("ALTER TABLE games ADD COLUMN owner_user_id INTEGER REFERENCES users(id) ON DELETE CASCADE") }
+        }
+        if (oldVersion < 6) {
+            runCatching { db.execSQL("ALTER TABLE games ADD COLUMN is_hidden INTEGER NOT NULL DEFAULT 0") }
         }
     }
 
@@ -338,6 +342,14 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         return writableDatabase.insertOrThrow("libraries", null, cv)
     }
 
+    fun renameLibrary(id: Long, newName: String): JSONObject? {
+        val clean = newName.trim()
+        if (clean.isEmpty()) return null
+        val cv = ContentValues().apply { put("name", clean) }
+        val changed = writableDatabase.update("libraries", cv, "id = ?", arrayOf(id.toString()))
+        return if (changed > 0) getLibrary(id) else null
+    }
+
     fun deleteLibrary(id: Long): Int =
         writableDatabase.delete("libraries", "id = ?", arrayOf(id.toString()))
 
@@ -447,6 +459,10 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             conds.add("(g.game_type != 'external' OR g.owner_user_id = ?)")
             args.add(userId.toString())
         }
+        val canSeeHidden = !hasAnyUsers() || isAdminUser(userId)
+        if (!canSeeHidden) {
+            conds.add("COALESCE(g.is_hidden, 0) = 0")
+        }
 
         val where = if (conds.isNotEmpty()) "WHERE ${conds.joinToString(" AND ")}" else ""
         val orderBy = when (sort) {
@@ -547,14 +563,17 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
 
         val allowed = listOf(
             "title", "game_type", "platform", "cover_url", "backdrop_url",
-            "description", "release_year", "genres", "save_path_hint", "notes", "favorite"
+            "description", "release_year", "genres", "save_path_hint", "notes", "favorite",
+            "collection_tag", "is_hidden"
         )
+        val canEditHidden = !hasAnyUsers() || isAdminUser(userId)
         val cv = ContentValues()
         for (key in allowed) {
             if (key == "favorite" && userId != null) continue
+            if (key == "is_hidden" && !canEditHidden) continue
             if (!body.has(key)) continue
             when (key) {
-                "favorite" -> cv.put(key, if (body.optBoolean(key, false) || body.optInt(key, 0) == 1) 1 else 0)
+                "favorite", "is_hidden" -> cv.put(key, if (body.optBoolean(key, false) || body.optInt(key, 0) == 1) 1 else 0)
                 "release_year" -> {
                     val v = body.optString(key, "").trim()
                     if (v.isEmpty() || body.isNull(key)) cv.putNull(key)
@@ -845,6 +864,7 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         }
         obj.put("favorite", obj.optInt("favorite", 0) == 1)
         obj.put("is_missing", obj.optInt("is_missing", 0) == 1)
+        obj.put("is_hidden", obj.optInt("is_hidden", 0) == 1)
         obj.put("effective_cover_url", effective)
         return obj
     }

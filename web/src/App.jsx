@@ -1,6 +1,6 @@
-import { FolderPlus, Gamepad2, PlusCircle, Search, Upload } from 'lucide-react';
+import { FolderPlus, Gamepad2, PlusCircle, Search, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
-import { api, getStoredUser, setStoredUser } from './api.js';
+import { api, getStoredUser, matchesGenreTag, setStoredUser } from './api.js';
 import AddExternalGameModal from './components/AddExternalGameModal.jsx';
 import GameCard from './components/GameCard.jsx';
 import GameDetailModal from './components/GameDetailModal.jsx';
@@ -39,10 +39,13 @@ export default function App() {
   const [scanning, setScanning] = useState(false);
 
   // Navigation & filters
-  const [activeView, setActiveView] = useState('all'); // 'all' | 'favorites' | 'saves'
+  const [activeView, setActiveView] = useState('all'); // 'all' | 'favorites' | 'saves' | 'hidden'
   const [selectedLibraryId, setSelectedLibraryId] = useState(null);
+  const [selectedTag, setSelectedTag] = useState('');
   const [search, setSearch] = useState('');
   const [gameType, setGameType] = useState('');
+  const [platformFilter, setPlatformFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState(''); // '' | 'usb' | 'gdrive' | 'external'
   const [collectionFilter, setCollectionFilter] = useState('');
   const [sort, setSort] = useState('title');
 
@@ -136,19 +139,66 @@ export default function App() {
     await loadGames();
   }
 
+  async function handleRenameLibrary(lib) {
+    const next = window.prompt('Nuevo nombre para esta biblioteca:', lib.name);
+    if (!next || !next.trim() || next.trim() === lib.name) return;
+    try {
+      await api.renameLibrary(lib.id, next.trim());
+      await loadMeta();
+      await loadGames();
+    } catch (err) {
+      window.alert(err.message);
+    }
+  }
+
+  const isAdmin = !activeUser || Boolean(activeUser.is_admin);
   const currentLibrary = libraries.find((l) => l.id === selectedLibraryId);
+  const hiddenCount = games.filter((g) => g.is_hidden).length;
+  const availablePlatforms = Array.from(
+    new Set(games.map((g) => String(g.platform || '').trim()).filter(Boolean))
+  ).sort((a, b) => a.localeCompare(b));
+
   const continuePlaying = games
-    .filter((g) => g.last_played_at || (g.playtime_seconds || 0) > 0 || g.collection_tag === 'playing')
+    .filter((g) => !g.is_hidden && (g.last_played_at || (g.playtime_seconds || 0) > 0 || g.collection_tag === 'playing'))
     .sort((a, b) => String(b.last_played_at || '').localeCompare(String(a.last_played_at || '')))
     .slice(0, 6);
 
   const visibleGames = games.filter((g) => {
+    if (activeView === 'hidden') {
+      if (!g.is_hidden) return false;
+    }
+    if (selectedTag && !matchesGenreTag(g.genres, selectedTag)) {
+      return false;
+    }
+    if (platformFilter && String(g.platform || '').trim() !== platformFilter) {
+      return false;
+    }
+    if (sourceFilter) {
+      const isDrv = String(g.abs_path || '').startsWith('gdrive://');
+      const isExt = g.game_type === 'external';
+      if (sourceFilter === 'gdrive' && !isDrv) return false;
+      if (sourceFilter === 'external' && !isExt) return false;
+      if (sourceFilter === 'usb' && (isDrv || isExt)) return false;
+    }
     if (!collectionFilter) return true;
     if (collectionFilter === 'recent') {
       return Boolean(g.last_played_at || (g.playtime_seconds || 0) > 0 || g.collection_tag === 'playing');
     }
     return g.collection_tag === collectionFilter;
   });
+
+  const hasActiveFilters = Boolean(
+    search || gameType || platformFilter || sourceFilter || collectionFilter || selectedTag
+  );
+
+  function clearAllFilters() {
+    setSearch('');
+    setGameType('');
+    setPlatformFilter('');
+    setSourceFilter('');
+    setCollectionFilter('');
+    setSelectedTag('');
+  }
 
   return (
     <div className="min-h-screen flex bg-jf-bg text-slate-100">
@@ -160,9 +210,13 @@ export default function App() {
         systemStatus={systemStatus}
         activeView={activeView}
         selectedLibraryId={selectedLibraryId}
+        selectedTag={selectedTag}
+        hiddenCount={hiddenCount}
         scanning={scanning}
         onSelectView={setActiveView}
         onSelectLibrary={setSelectedLibraryId}
+        onSelectTag={setSelectedTag}
+        onRenameLibrary={handleRenameLibrary}
         onOpenLibraryModal={() => setShowLibraryModal(true)}
         onOpenProfileModal={() => setShowProfileModal(true)}
         onOpenSettings={() => setShowSettingsModal(true)}
@@ -171,10 +225,10 @@ export default function App() {
 
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top bar */}
-        <header className="sticky top-0 z-20 px-6 py-4 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-3">
+        <header className="sticky top-0 z-20 px-6 py-3.5 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-2.5">
           {activeView !== 'saves' ? (
             <>
-              <div className="relative flex-1 min-w-[200px] max-w-md">
+              <div className="relative flex-1 min-w-[200px] max-w-sm">
                 <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
@@ -186,9 +240,35 @@ export default function App() {
               </div>
 
               <select
+                value={sourceFilter}
+                onChange={(e) => setSourceFilter(e.target.value)}
+                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+                title="Filtrar por origen"
+              >
+                <option value="">Todos los orígenes</option>
+                <option value="usb">💾 Disco USB</option>
+                <option value="gdrive">☁️ Google Drive</option>
+                <option value="external">🔗 Externos</option>
+              </select>
+
+              {availablePlatforms.length > 1 && (
+                <select
+                  value={platformFilter}
+                  onChange={(e) => setPlatformFilter(e.target.value)}
+                  className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+                  title="Filtrar por plataforma"
+                >
+                  <option value="">Todas las plataformas</option>
+                  {availablePlatforms.map((p) => (
+                    <option key={p} value={p}>{p}</option>
+                  ))}
+                </select>
+              )}
+
+              <select
                 value={gameType}
                 onChange={(e) => setGameType(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
               >
                 <option value="">Todos los tipos</option>
                 <option value="installer">Instaladores</option>
@@ -202,7 +282,7 @@ export default function App() {
               <select
                 value={collectionFilter}
                 onChange={(e) => setCollectionFilter(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
               >
                 <option value="">Todas las colecciones</option>
                 <option value="recent">▶ Seguir Jugando</option>
@@ -215,12 +295,23 @@ export default function App() {
               <select
                 value={sort}
                 onChange={(e) => setSort(e.target.value)}
-                className="px-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
+                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
               >
                 <option value="title">Ordenar: A-Z</option>
                 <option value="recent">Más recientes</option>
                 <option value="size">Mayor tamaño</option>
               </select>
+
+              {hasActiveFilters && (
+                <button
+                  onClick={clearAllFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-200 transition"
+                  title="Limpiar todos los filtros activos"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Limpiar
+                </button>
+              )}
             </>
           ) : (
             <div className="flex-1 text-sm text-slate-400">
@@ -293,6 +384,10 @@ export default function App() {
                   <h2 className="text-xl font-bold text-white">
                     {activeView === 'favorites'
                       ? 'Juegos Favoritos'
+                      : activeView === 'hidden'
+                      ? '🙈 Juegos Ocultos (Solo Administrador)'
+                      : selectedTag
+                      ? `Etiqueta: ${selectedTag}`
                       : currentLibrary
                       ? currentLibrary.name
                       : 'Biblioteca de Juegos'}
@@ -360,6 +455,7 @@ export default function App() {
       {selectedGameId && (
         <GameDetailModal
           gameId={selectedGameId}
+          isAdmin={isAdmin}
           onClose={() => setSelectedGameId(null)}
           onUpdated={() => {
             loadMeta();

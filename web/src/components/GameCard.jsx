@@ -55,12 +55,22 @@ export default function GameCard({ game, onClick, onToggleFavorite }) {
           />
         </button>
 
-        {/* Bottom badges (Drive, DLCs, Saves, Playtime, Verified) */}
+        {/* Bottom badges (Hidden, Drive, +18, DLCs, Saves, Playtime, Verified) */}
         <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1">
           <div className="flex flex-wrap items-center gap-1">
+            {game.is_hidden && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-rose-900/90 text-rose-200 border border-rose-500/50">
+                🙈 Oculto
+              </span>
+            )}
             {String(game.abs_path || '').startsWith('gdrive://') && (
               <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200 border border-emerald-500/40">
                 ☁️ Drive
+              </span>
+            )}
+            {/\+18|18\+|mayores de 18|adult|nsfw/i.test(game.genres || '') && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-red-950/90 text-red-200 border border-red-500/50">
+                🔞 +18
               </span>
             )}
             {game.dlc_count > 0 && (

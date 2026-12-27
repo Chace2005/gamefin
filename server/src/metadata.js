@@ -1,6 +1,6 @@
 import { getSetting } from './db.js';
 
-export const APP_VERSION = '0.14.2';
+export const APP_VERSION = '0.15.0';
 export const GITHUB_REPO = 'Chace2005/gamefin';
 
 /**

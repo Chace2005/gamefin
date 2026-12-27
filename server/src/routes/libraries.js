@@ -297,6 +297,22 @@ export default async function librariesRoutes(app) {
     }
   });
 
+  app.patch('/api/libraries/:id', async (req, reply) => {
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const rawUid = Number(req.headers['x-gamefin-user'] || req.query?.user_id || 0);
+    if (hasUsers && !isAdminUser(rawUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede renombrar bibliotecas.' });
+    }
+    const id = Number(req.params.id);
+    const name = String(req.body?.name || '').trim();
+    if (!name) return reply.code(400).send({ error: 'El nombre de la biblioteca no puede estar vacío.' });
+    const res = db.prepare('UPDATE libraries SET name = ? WHERE id = ?').run(name, id);
+    if (res.changes === 0) return reply.code(404).send({ error: 'Biblioteca no encontrada.' });
+    const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
+    return { ok: true, library };
+  });
+
   app.delete('/api/libraries/:id', async (req, reply) => {
     const id = Number(req.params.id);
     const db = getDb();

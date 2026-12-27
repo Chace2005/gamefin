@@ -1,16 +1,20 @@
 import {
   BatteryCharging,
+  Cloud,
+  EyeOff,
   FolderPlus,
   Gamepad2,
   HardDrive,
   Heart,
   Library,
+  Pencil,
   RefreshCw,
   Save,
   Settings,
+  Tag,
   User,
 } from 'lucide-react';
-import { formatBytes } from '../api.js';
+import { GENRE_TAGS, formatBytes } from '../api.js';
 
 export default function Sidebar({
   serverName,
@@ -20,14 +24,19 @@ export default function Sidebar({
   systemStatus,
   activeView,
   selectedLibraryId,
+  selectedTag,
+  hiddenCount = 0,
   scanning,
   onSelectView,
   onSelectLibrary,
+  onSelectTag,
+  onRenameLibrary,
   onOpenLibraryModal,
   onOpenProfileModal,
   onOpenSettings,
   onScanAll,
 }) {
+  const isAdmin = !activeUser || Boolean(activeUser.is_admin);
   const primaryDisk = systemStatus?.disks?.find((d) => d.online && d.total_bytes > 0) || systemStatus?.data_disk;
   const battery = systemStatus?.battery;
 
@@ -66,10 +75,11 @@ export default function Sidebar({
         <button
           onClick={() => {
             onSelectLibrary(null);
+            onSelectTag?.('');
             onSelectView('all');
           }}
           className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
-            activeView === 'all' && !selectedLibraryId
+            activeView === 'all' && !selectedLibraryId && !selectedTag
               ? 'bg-gradient-to-r from-jf-cyan/20 to-jf-purple/20 text-white border border-jf-cyan/30'
               : 'text-slate-300 hover:bg-jf-card hover:text-white'
           }`}
@@ -82,6 +92,7 @@ export default function Sidebar({
         <button
           onClick={() => {
             onSelectLibrary(null);
+            onSelectTag?.('');
             onSelectView('favorites');
           }}
           className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
@@ -97,6 +108,7 @@ export default function Sidebar({
         <button
           onClick={() => {
             onSelectLibrary(null);
+            onSelectTag?.('');
             onSelectView('saves');
           }}
           className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium transition ${
@@ -110,12 +122,76 @@ export default function Sidebar({
           <span className="text-xs text-slate-400">{stats?.saves_count ?? 0}</span>
         </button>
 
+        {isAdmin && (
+          <button
+            onClick={() => {
+              onSelectLibrary(null);
+              onSelectTag?.('');
+              onSelectView('hidden');
+            }}
+            className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition ${
+              activeView === 'hidden'
+                ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
+                : 'text-slate-400 hover:bg-jf-card hover:text-slate-200'
+            }`}
+            title="Juegos ocultos a otros perfiles (solo visibles para vos)"
+          >
+            <EyeOff className="w-4 h-4 text-rose-400" />
+            <span className="flex-1 text-left">Ocultos (Admin)</span>
+            {hiddenCount > 0 && <span className="text-xs text-rose-300">{hiddenCount}</span>}
+          </button>
+        )}
+
+        {/* Genre Tags section */}
+        <div className="pt-4 pb-1 px-3 flex items-center justify-between">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <Tag className="w-3 h-3 text-jf-cyan" />
+            Etiquetas
+          </span>
+          {selectedTag && (
+            <button
+              onClick={() => onSelectTag?.('')}
+              className="text-[10px] text-jf-cyan hover:underline"
+            >
+              Limpiar
+            </button>
+          )}
+        </div>
+        <div className="px-2 pb-1 flex flex-wrap gap-1.5">
+          {GENRE_TAGS.map((t) => {
+            const active = selectedTag === t.id && activeView === 'all';
+            const isAdult = t.id === '+18';
+            return (
+              <button
+                key={t.id}
+                onClick={() => {
+                  onSelectView('all');
+                  onSelectTag?.(active ? '' : t.id);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-medium border transition ${
+                  active
+                    ? isAdult
+                      ? 'bg-rose-600/30 border-rose-400 text-rose-100'
+                      : 'bg-jf-cyan/25 border-jf-cyan text-white'
+                    : isAdult
+                    ? 'bg-jf-bg/70 border-rose-500/30 text-rose-300/90 hover:border-rose-400'
+                    : 'bg-jf-bg/70 border-jf-border text-slate-300 hover:border-jf-cyan/50 hover:text-white'
+                }`}
+                title={`Filtrar por ${t.label}`}
+              >
+                <span>{t.icon}</span>
+                <span>{t.id === '+18' ? '+18' : t.label}</span>
+              </button>
+            );
+          })}
+        </div>
+
         {/* Libraries section */}
-        <div className="pt-5 pb-1 px-3 flex items-center justify-between">
+        <div className="pt-4 pb-1 px-3 flex items-center justify-between">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             Bibliotecas
           </span>
-          {(!activeUser || activeUser.is_admin) && (
+          {isAdmin && (
             <button
               onClick={onOpenLibraryModal}
               title="Agregar o gestionar bibliotecas"
@@ -127,7 +203,7 @@ export default function Sidebar({
         </div>
 
         {libraries.length === 0 ? (
-          (!activeUser || activeUser.is_admin) && (
+          isAdmin && (
             <button
               onClick={onOpenLibraryModal}
               className="w-full text-left px-3 py-2.5 rounded-lg border border-dashed border-jf-border text-xs text-slate-400 hover:border-jf-cyan hover:text-jf-cyan transition"
@@ -136,24 +212,47 @@ export default function Sidebar({
             </button>
           )
         ) : (
-          libraries.map((lib) => (
-            <button
-              key={lib.id}
-              onClick={() => {
-                onSelectView('all');
-                onSelectLibrary(lib.id);
-              }}
-              className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-sm transition ${
-                selectedLibraryId === lib.id
-                  ? 'bg-jf-card text-white border border-jf-cyan/40'
-                  : 'text-slate-300 hover:bg-jf-card/70 hover:text-white'
-              }`}
-            >
-              <HardDrive className="w-4 h-4 shrink-0 text-jf-purple" />
-              <span className="flex-1 text-left truncate">{lib.name}</span>
-              <span className="text-xs text-slate-500">{lib.game_count ?? 0}</span>
-            </button>
-          ))
+          libraries.map((lib) => {
+            const isDrive = lib.kind === 'gdrive' || String(lib.path || '').startsWith('gdrive://');
+            return (
+              <div
+                key={lib.id}
+                className={`group flex items-center gap-1 rounded-lg transition ${
+                  selectedLibraryId === lib.id
+                    ? 'bg-jf-card text-white border border-jf-cyan/40'
+                    : 'text-slate-300 hover:bg-jf-card/70 hover:text-white'
+                }`}
+              >
+                <button
+                  onClick={() => {
+                    onSelectView('all');
+                    onSelectLibrary(lib.id);
+                  }}
+                  className="flex-1 min-w-0 flex items-center gap-2.5 px-3 py-2 text-sm text-left"
+                >
+                  {isDrive ? (
+                    <Cloud className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <HardDrive className="w-4 h-4 shrink-0 text-jf-purple" />
+                  )}
+                  <span className="flex-1 truncate">{lib.name}</span>
+                  <span className="text-xs text-slate-500">{lib.game_count ?? 0}</span>
+                </button>
+                {isAdmin && onRenameLibrary && (
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRenameLibrary(lib);
+                    }}
+                    title="Renombrar biblioteca"
+                    className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-1.5 mr-1 rounded-md text-slate-400 hover:text-jf-cyan hover:bg-jf-bg transition"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            );
+          })
         )}
       </nav>
 

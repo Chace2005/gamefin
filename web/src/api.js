@@ -84,6 +84,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folder }),
     }),
+  renameLibrary: (id, name) =>
+    request(`/api/libraries/${id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name }),
+    }),
   deleteLibrary: (id) => request(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id) => request(`/api/libraries/${id}/scan`, { method: 'POST' }),
   scanAllLibraries: () => request('/api/libraries/scan-all', { method: 'POST' }),
@@ -318,6 +324,34 @@ export function formatPlaytime(seconds) {
   if (sec <= 0) return '';
   if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))} min`;
   return `${(sec / 3600).toFixed(1)} h`;
+}
+
+export const GENRE_TAGS = [
+  { id: 'Acción', label: 'Acción', icon: '⚔️', aliases: ['accion', 'action', 'shooter', 'hack and slash'] },
+  { id: 'Aventura', label: 'Aventura', icon: '🧭', aliases: ['aventura', 'adventure'] },
+  { id: 'Deportes', label: 'Deportes', icon: '⚽', aliases: ['deportes', 'sports', 'futbol', 'soccer'] },
+  { id: 'Música', label: 'Música', icon: '🎵', aliases: ['musica', 'music', 'rhythm', 'ritmo'] },
+  { id: 'RPG', label: 'RPG', icon: '🧙', aliases: ['rpg', 'rol', 'role-playing', 'jrpg'] },
+  { id: 'Carreras', label: 'Carreras', icon: '🏎️', aliases: ['carreras', 'racing', 'conduccion'] },
+  { id: 'Terror', label: 'Terror', icon: '👻', aliases: ['terror', 'horror', 'survival horror'] },
+  { id: 'Estrategia', label: 'Estrategia', icon: '♟️', aliases: ['estrategia', 'strategy', 'tactics'] },
+  { id: 'Lucha', label: 'Lucha', icon: '🥊', aliases: ['lucha', 'fighting', 'pelea'] },
+  { id: 'Plataformas', label: 'Plataformas', icon: '🍄', aliases: ['plataformas', 'platform', 'platformer', 'metroidvania'] },
+  { id: 'Simulación', label: 'Simulación', icon: '✈️', aliases: ['simulacion', 'simulation', 'sim'] },
+  { id: 'Indie', label: 'Indie', icon: '✨', aliases: ['indie'] },
+  { id: '+18', label: 'Mayores de 18', icon: '🔞', aliases: ['+18', '18+', 'mayores de 18', 'adult', 'adulto', 'nsfw', 'eroge'] },
+];
+
+export function matchesGenreTag(genresText, tagId) {
+  if (!tagId) return true;
+  const norm = String(genresText || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '');
+  if (!norm) return false;
+  const tag = GENRE_TAGS.find((t) => t.id === tagId);
+  const aliases = tag ? tag.aliases : [tagId.toLowerCase()];
+  return aliases.some((a) => norm.includes(a));
 }
 
 export const COLLECTION_LABELS = {

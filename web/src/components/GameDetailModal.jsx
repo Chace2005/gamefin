@@ -5,6 +5,8 @@ import {
   Copy,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   FileArchive,
   FolderOpen,
   Gamepad2,
@@ -23,7 +25,15 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { GAME_TYPE_LABELS, api, formatBytes, formatDate, formatPlaytime } from '../api.js';
+import {
+  GAME_TYPE_LABELS,
+  GENRE_TAGS,
+  api,
+  formatBytes,
+  formatDate,
+  formatPlaytime,
+  matchesGenreTag,
+} from '../api.js';
 
 const ROLE_LABELS = {
   installer: { label: 'Instalador', cls: 'bg-sky-500/20 text-sky-300' },
@@ -36,7 +46,7 @@ const ROLE_LABELS = {
   other: { label: 'Archivo', cls: 'bg-slate-700/60 text-slate-300' },
 };
 
-export default function GameDetailModal({ gameId, onClose, onUpdated }) {
+export default function GameDetailModal({ gameId, isAdmin = true, onClose, onUpdated }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [tab, setTab] = useState('files'); // 'files' | 'saves' | 'edit'
@@ -426,6 +436,34 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                       />
                       {data.game.favorite ? 'Favorito' : 'Me gusta'}
                     </button>
+
+                    {isAdmin && (
+                      <button
+                        onClick={async () => {
+                          const nextHidden = !data.game.is_hidden;
+                          await api.updateGame(gameId, { is_hidden: nextHidden });
+                          await load();
+                          onUpdated();
+                        }}
+                        title={
+                          data.game.is_hidden
+                            ? 'Este juego está oculto a otros perfiles. Clic para hacerlo visible a todos.'
+                            : 'Ocultar este juego a otros perfiles (solo vos como Admin podrás verlo)'
+                        }
+                        className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-lg border text-xs font-medium transition ${
+                          data.game.is_hidden
+                            ? 'bg-rose-600/25 hover:bg-rose-600/35 border-rose-500/50 text-rose-200'
+                            : 'bg-jf-card hover:bg-jf-border border-jf-border text-slate-300'
+                        }`}
+                      >
+                        {data.game.is_hidden ? (
+                          <Eye className="w-3.5 h-3.5 text-rose-300" />
+                        ) : (
+                          <EyeOff className="w-3.5 h-3.5 text-slate-400" />
+                        )}
+                        {data.game.is_hidden ? 'Oculto (Solo Admin)' : 'Ocultar'}
+                      </button>
+                    )}
 
                     {data.game.game_type === 'external' && (
                       <button
@@ -830,14 +868,48 @@ export default function GameDetailModal({ gameId, onClose, onUpdated }) {
                         />
                       </div>
                       <div className="sm:col-span-2">
-                        <label className="block text-xs text-slate-400 mb-1">Géneros</label>
+                        <label className="block text-xs text-slate-400 mb-1">Géneros / Etiquetas</label>
                         <input
                           type="text"
                           value={form.genres || ''}
                           onChange={(e) => setForm({ ...form, genres: e.target.value })}
-                          placeholder="Ej: Acción, RPG, Aventura"
+                          placeholder="Ej: Acción, RPG, Aventura, +18"
                           className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
                         />
+                        <div className="mt-2 flex flex-wrap gap-1.5">
+                          {GENRE_TAGS.map((t) => {
+                            const active = matchesGenreTag(form.genres || '', t.id);
+                            return (
+                              <button
+                                key={t.id}
+                                type="button"
+                                onClick={() => {
+                                  const parts = String(form.genres || '')
+                                    .split(',')
+                                    .map((s) => s.trim())
+                                    .filter(Boolean);
+                                  let next;
+                                  if (active) {
+                                    next = parts.filter((p) => !matchesGenreTag(p, t.id));
+                                  } else {
+                                    next = [...parts, t.id];
+                                  }
+                                  setForm({ ...form, genres: next.join(', ') });
+                                }}
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium border transition ${
+                                  active
+                                    ? t.id === '+18'
+                                      ? 'bg-rose-600/30 border-rose-400 text-rose-100'
+                                      : 'bg-jf-cyan/25 border-jf-cyan text-white'
+                                    : 'bg-jf-card border-jf-border text-slate-300 hover:border-jf-cyan/50'
+                                }`}
+                              >
+                                <span>{t.icon}</span>
+                                <span>{t.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
                     </div>
 

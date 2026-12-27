@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { COVERS_DIR } from '../config.js';
-import { getDb } from '../db.js';
+import { getDb, isAdminUser } from '../db.js';
 import { extractDriveFolderId, getFreshDriveAccessToken } from '../driveSync.js';
 import { searchRawgMetadata, searchSteamGridDbMetadata, searchSteamMetadata } from '../metadata.js';
 import { detectSavePathsForGame } from '../savePaths.js';
@@ -20,6 +20,7 @@ function enrichGameRow(row) {
     ...row,
     favorite: Boolean(row.favorite),
     is_missing: Boolean(row.is_missing),
+    is_hidden: Boolean(row.is_hidden),
     effective_cover_url: effectiveCover,
   };
 }
@@ -62,6 +63,11 @@ export default async function gamesRoutes(app) {
     if (userId) {
       conditions.push("(g.game_type != 'external' OR g.owner_user_id = ?)");
       params.push(userId);
+    }
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const canSeeHidden = !hasUsers || isAdminUser(userId);
+    if (!canSeeHidden) {
+      conditions.push('COALESCE(g.is_hidden, 0) = 0');
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -276,7 +282,11 @@ export default async function gamesRoutes(app) {
       'save_path_hint',
       'notes',
       'favorite',
+      'collection_tag',
+      'is_hidden',
     ];
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const canEditHidden = !hasUsers || isAdminUser(userId);
 
     const updates = [];
     const values = [];
@@ -295,9 +305,10 @@ export default async function gamesRoutes(app) {
 
     for (const key of allowed) {
       if (key === 'favorite' && userId) continue;
+      if (key === 'is_hidden' && !canEditHidden) continue;
       if (Object.prototype.hasOwnProperty.call(body, key)) {
         updates.push(`${key} = ?`);
-        if (key === 'favorite') {
+        if (key === 'favorite' || key === 'is_hidden') {
           values.push(body[key] ? 1 : 0);
         } else if (key === 'release_year') {
           values.push(body[key] ? Number(body[key]) : null);

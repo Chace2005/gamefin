@@ -752,6 +752,27 @@ class GameFinHttpServer(
                     }
                 }
 
+                patch("/api/libraries/{id}") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede renombrar bibliotecas."), HttpStatusCode.Forbidden)
+                        return@patch
+                    }
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val newName = body.optString("name", "").trim()
+                    if (newName.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "El nombre de la biblioteca no puede estar vacío."), HttpStatusCode.BadRequest)
+                        return@patch
+                    }
+                    val updated = db.renameLibrary(id, newName)
+                    if (updated == null) {
+                        call.respondJson(JSONObject().put("error", "Biblioteca no encontrada."), HttpStatusCode.NotFound)
+                    } else {
+                        call.respondJson(JSONObject().put("ok", true).put("library", updated))
+                    }
+                }
+
                 delete("/api/libraries/{id}") {
                     if (!call.checkLanPin()) return@delete
                     val id = call.parameters["id"]?.toLongOrNull() ?: 0L
