@@ -12,15 +12,52 @@ import {
 import { useEffect, useState } from 'react';
 import { api, getStoredUser } from '../api.js';
 
+const AI_PROVIDERS = {
+  gemini: {
+    label: 'Google AI Studio / Gemini (Gratis)',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
+    model: 'gemini-2.5-flash-lite',
+  },
+  groq: {
+    label: 'Groq (OpenAI-compatible)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+  },
+  openrouter: {
+    label: 'OpenRouter',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'google/gemini-2.5-flash-lite',
+  },
+  freellmapi: {
+    label: 'FreeLLMAPI / Router local',
+    baseUrl: 'http://localhost:8080/v1',
+    model: 'auto',
+  },
+  custom: {
+    label: 'Personalizado (OpenAI-compatible)',
+    baseUrl: '',
+    model: '',
+  },
+};
+
 export default function SettingsModal({ onClose, onSaved }) {
   const activeUser = getStoredUser();
   const isAdmin = !activeUser || Boolean(activeUser.is_admin);
-  const [tab, setTab] = useState(isAdmin ? 'general' : 'drive'); // 'general' | 'drive' | 'updates'
+  const [tab, setTab] = useState(isAdmin ? 'general' : 'drive'); // 'general' | 'ai' | 'drive' | 'updates'
   const [settings, setSettings] = useState(null);
   const [serverName, setServerName] = useState('GameFin');
   const [steamKey, setSteamKey] = useState('');
   const [steamGridKey, setSteamGridKey] = useState('');
   const [rawgKey, setRawgKey] = useState('');
+
+  // AI Assistant settings (optional)
+  const [aiEnabled, setAiEnabled] = useState(false);
+  const [aiProvider, setAiProvider] = useState('gemini');
+  const [aiBaseUrl, setAiBaseUrl] = useState(AI_PROVIDERS.gemini.baseUrl);
+  const [aiModel, setAiModel] = useState(AI_PROVIDERS.gemini.model);
+  const [aiApiKey, setAiApiKey] = useState('');
+  const [testingAi, setTestingAi] = useState(false);
+  const [batchCleaningAi, setBatchCleaningAi] = useState(false);
 
   // Google Drive settings
   const [driveEnabled, setDriveEnabled] = useState(false);
@@ -46,6 +83,10 @@ export default function SettingsModal({ onClose, onSaved }) {
     api.getSettings().then((s) => {
       setSettings(s);
       setServerName(s.server_name || 'GameFin');
+      setAiEnabled(Boolean(s.ai_enabled));
+      setAiProvider(s.ai_provider || 'gemini');
+      setAiBaseUrl(s.ai_base_url || AI_PROVIDERS.gemini.baseUrl);
+      setAiModel(s.ai_model || AI_PROVIDERS.gemini.model);
       setDriveEnabled(Boolean(s.drive_enabled));
       setDrivePreferRestore(s.drive_prefer_restore !== false);
       setDriveBridgeUrl(s.drive_bridge_url || '');
@@ -61,6 +102,10 @@ export default function SettingsModal({ onClose, onSaved }) {
     try {
       const payload = {
         server_name: serverName,
+        ai_enabled: aiEnabled,
+        ai_provider: aiProvider,
+        ai_base_url: aiBaseUrl,
+        ai_model: aiModel,
         drive_enabled: driveEnabled,
         drive_prefer_restore: drivePreferRestore,
         drive_bridge_url: driveBridgeUrl,
@@ -69,10 +114,12 @@ export default function SettingsModal({ onClose, onSaved }) {
       if (steamKey.trim()) payload.steam_api_key = steamKey.trim();
       if (steamGridKey.trim()) payload.steamgriddb_api_key = steamGridKey.trim();
       if (rawgKey.trim()) payload.rawg_api_key = rawgKey.trim();
+      if (aiApiKey.trim()) payload.ai_api_key = aiApiKey.trim();
       if (driveBridgeSecret.trim()) payload.drive_bridge_secret = driveBridgeSecret.trim();
       if (driveOauthToken.trim()) payload.drive_oauth_token = driveOauthToken.trim();
 
       const res = await api.updateSettings(payload);
+      setAiApiKey('');
       setSettings(res);
       setSteamKey('');
       setSteamGridKey('');
@@ -191,6 +238,19 @@ export default function SettingsModal({ onClose, onSaved }) {
               General y Steam
             </button>
           )}
+          {isAdmin && (
+            <button
+              onClick={() => setTab('ai')}
+              className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
+                tab === 'ai'
+                  ? 'border-fuchsia-400 text-white'
+                  : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <Sparkles className="w-4 h-4 text-fuchsia-400" />
+              Asistente IA
+            </button>
+          )}
           <button
             onClick={() => setTab('drive')}
             className={`py-3 font-medium border-b-2 transition flex items-center gap-1.5 ${
@@ -227,6 +287,151 @@ export default function SettingsModal({ onClose, onSaved }) {
             <div className="p-3 rounded-lg bg-emerald-500/15 border border-emerald-500/40 text-sm text-emerald-200">
               {notice}
             </div>
+          )}
+
+          {tab === 'ai' && isAdmin && (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <p className="text-xs text-slate-300">
+                Módulo 100% opcional para <strong>limpiar nombres de carpetas/ISOs/ROMs</strong>,{' '}
+                <strong>mejorar carátulas y generar sinopsis en español</strong>, y{' '}
+                <strong>sugerir rutas de partidas guardadas</strong>. Tu API Key se guarda solo en la DB local.
+              </p>
+
+              <label className="flex items-center gap-3 p-3 rounded-xl bg-jf-card border border-jf-border cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={aiEnabled}
+                  onChange={(e) => setAiEnabled(e.target.checked)}
+                  className="w-4 h-4 accent-fuchsia-500"
+                />
+                <span className="text-sm font-medium text-white">
+                  Activar Asistente IA en GameFin
+                </span>
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Proveedor (OpenAI-compatible)</label>
+                  <select
+                    value={aiProvider}
+                    onChange={(e) => {
+                      const p = e.target.value;
+                      setAiProvider(p);
+                      if (AI_PROVIDERS[p]?.baseUrl) setAiBaseUrl(AI_PROVIDERS[p].baseUrl);
+                      if (AI_PROVIDERS[p]?.model) setAiModel(AI_PROVIDERS[p].model);
+                    }}
+                    className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white"
+                  >
+                    {Object.entries(AI_PROVIDERS).map(([k, v]) => (
+                      <option key={k} value={k}>{v.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-xs text-slate-400 mb-1">Modelo</label>
+                  <input
+                    type="text"
+                    value={aiModel}
+                    onChange={(e) => setAiModel(e.target.value)}
+                    placeholder="gemini-2.5-flash-lite"
+                    className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs text-slate-400 mb-1">URL base OpenAI-compatible</label>
+                <input
+                  type="url"
+                  value={aiBaseUrl}
+                  onChange={(e) => setAiBaseUrl(e.target.value)}
+                  placeholder="https://generativelanguage.googleapis.com/v1beta/openai/"
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs text-slate-400">API Key (oculta, solo en tu DB local)</label>
+                  <a
+                    href="https://aistudio.google.com/apikey"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="text-xs text-fuchsia-300 hover:underline inline-flex items-center gap-1"
+                  >
+                    Obtener Key gratis en Google AI Studio <ExternalLink className="w-3 h-3" />
+                  </a>
+                </div>
+                <input
+                  type="password"
+                  value={aiApiKey}
+                  onChange={(e) => setAiApiKey(e.target.value)}
+                  placeholder={
+                    settings?.has_ai_key
+                      ? '•••••••••••• (API Key guardada, escribí para reemplazar)'
+                      : 'Pegá tu API Key (AIza..., gsk_..., sk-or-...)'
+                  }
+                  className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
+                />
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-lg bg-gradient-to-r from-fuchsia-600 to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-50"
+                >
+                  {saving ? 'Guardando...' : 'Guardar configuración IA'}
+                </button>
+                <button
+                  type="button"
+                  disabled={testingAi}
+                  onClick={async () => {
+                    setTestingAi(true);
+                    setNotice('');
+                    setError('');
+                    try {
+                      const res = await api.testAi({
+                        ai_base_url: aiBaseUrl,
+                        ai_model: aiModel,
+                        ...(aiApiKey.trim() ? { ai_api_key: aiApiKey.trim() } : {}),
+                      });
+                      setNotice(`✓ Conexión IA exitosa (${res.model}): "${res.reply}"`);
+                    } catch (err) {
+                      setError(err.message);
+                    } finally {
+                      setTestingAi(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-jf-border text-jf-cyan text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {testingAi ? 'Probando...' : '🔌 Probar conexión'}
+                </button>
+                <button
+                  type="button"
+                  disabled={batchCleaningAi}
+                  onClick={async () => {
+                    setBatchCleaningAi(true);
+                    setNotice('');
+                    setError('');
+                    try {
+                      const res = await api.aiCleanNamesBatch(20);
+                      setNotice(
+                        `🤖 Nombres limpiados con IA: ${res.updated} de ${res.checked} juegos actualizados.`
+                      );
+                      onSaved(serverName);
+                    } catch (err) {
+                      setError(err.message);
+                    } finally {
+                      setBatchCleaningAi(false);
+                    }
+                  }}
+                  className="px-4 py-2 rounded-lg bg-jf-card hover:bg-jf-border border border-fuchsia-500/40 text-fuchsia-200 text-sm font-semibold transition disabled:opacity-50"
+                >
+                  {batchCleaningAi ? 'Limpiando nombres...' : '✨ Limpiar nombres en lote'}
+                </button>
+              </div>
+            </form>
           )}
 
           {tab === 'general' && (

@@ -49,6 +49,11 @@ function serializeSettings(userId = null) {
     has_steam_key: Boolean(process.env.STEAM_API_KEY || getSetting('steam_api_key', '')),
     has_rawg_key: Boolean(process.env.RAWG_API_KEY || getSetting('rawg_api_key', '')),
     has_steamgriddb_key: Boolean(process.env.STEAMGRIDDB_API_KEY || getSetting('steamgriddb_api_key', '')),
+    ai_enabled: getSetting('ai_enabled', '0') === '1',
+    ai_provider: getSetting('ai_provider', 'gemini'),
+    ai_base_url: getSetting('ai_base_url', 'https://generativelanguage.googleapis.com/v1beta/openai/'),
+    ai_model: getSetting('ai_model', 'gemini-2.5-flash-lite'),
+    has_ai_key: Boolean(getSetting('ai_api_key', '').trim()),
     drive_enabled: drive.enabled,
     drive_prefer_restore: drive.preferDrive,
     drive_bridge_url: drive.bridgeUrl,
@@ -90,6 +95,23 @@ app.put('/api/settings', async (req) => {
     if (typeof body.steamgriddb_api_key === 'string') {
       setSetting('steamgriddb_api_key', body.steamgriddb_api_key.trim());
     }
+    if (typeof body.ai_enabled === 'boolean') {
+      setSetting('ai_enabled', body.ai_enabled ? '1' : '0');
+    }
+    if (typeof body.ai_provider === 'string' && body.ai_provider.trim()) {
+      setSetting('ai_provider', body.ai_provider.trim());
+    }
+    if (typeof body.ai_base_url === 'string' && body.ai_base_url.trim()) {
+      setSetting('ai_base_url', body.ai_base_url.trim());
+    }
+    if (typeof body.ai_model === 'string' && body.ai_model.trim()) {
+      setSetting('ai_model', body.ai_model.trim());
+    }
+    if (body.clear_ai_key === true) {
+      setSetting('ai_api_key', '');
+    } else if (typeof body.ai_api_key === 'string' && body.ai_api_key.trim()) {
+      setSetting('ai_api_key', body.ai_api_key.trim());
+    }
   }
   if (typeof body.drive_enabled === 'boolean') {
     setUserSetting(userId, 'drive_enabled', body.drive_enabled ? '1' : '0');
@@ -110,6 +132,15 @@ app.put('/api/settings', async (req) => {
     setUserSetting(userId, 'drive_folder_id', body.drive_folder_id.trim());
   }
   return serializeSettings(userId);
+});
+
+app.post('/api/ai/test', async (req, reply) => {
+  try {
+    const { testAiConnection } = await import('./ai.js');
+    return await testAiConnection(req.body || null);
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
 });
 
 app.post('/api/drive/test', async (req, reply) => {

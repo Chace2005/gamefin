@@ -144,6 +144,27 @@ class GameFinHttpServer(
                         if (body.has("steamgriddb_api_key")) {
                             db.setSetting("steamgriddb_api_key", body.optString("steamgriddb_api_key", "").trim())
                         }
+                        if (body.has("ai_enabled")) {
+                            db.setSetting("ai_enabled", if (body.optBoolean("ai_enabled", false)) "1" else "0")
+                        }
+                        if (body.has("ai_provider")) {
+                            val p = body.optString("ai_provider", "").trim()
+                            if (p.isNotEmpty()) db.setSetting("ai_provider", p)
+                        }
+                        if (body.has("ai_base_url")) {
+                            val u = body.optString("ai_base_url", "").trim()
+                            if (u.isNotEmpty()) db.setSetting("ai_base_url", u)
+                        }
+                        if (body.has("ai_model")) {
+                            val m = body.optString("ai_model", "").trim()
+                            if (m.isNotEmpty()) db.setSetting("ai_model", m)
+                        }
+                        if (body.optBoolean("clear_ai_key", false)) {
+                            db.setSetting("ai_api_key", "")
+                        } else if (body.has("ai_api_key")) {
+                            val k = body.optString("ai_api_key", "").trim()
+                            if (k.isNotEmpty()) db.setSetting("ai_api_key", k)
+                        }
                     }
                     // Google Drive configuration is strictly per-profile!
                     if (body.has("drive_enabled")) {
@@ -167,6 +188,16 @@ class GameFinHttpServer(
                         db.setUserSetting(uid, "drive_folder_id", body.optString("drive_folder_id", "").trim())
                     }
                     call.respondJson(serializeSettings(uid))
+                }
+
+                post("/api/ai/test") {
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val res = AiAssistant.testConnection(db, if (body.length() > 0) body else null)
+                        call.respondJson(res)
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error probando conexión IA"), HttpStatusCode.BadRequest)
+                    }
                 }
 
                 post("/api/drive/test") {
@@ -1185,6 +1216,167 @@ class GameFinHttpServer(
                     })
                 }
 
+                post("/api/games/{id}/ai/clean-name") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val game = db.getGameRow(id)
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val rawName = game.optString("rel_path", "").ifBlank { game.optString("title", "") }
+                        val cleaned = AiAssistant.cleanGameName(db, rawName, game.optString("platform", ""))
+                        if (body.optBoolean("apply", true)) {
+                            val patch = JSONObject().apply {
+                                put("title", cleaned.optString("title", game.optString("title")))
+                                put("platform", cleaned.optString("platform", game.optString("platform", "PC")))
+                                if (game.isNull("release_year") && !cleaned.isNull("release_year")) {
+                                    put("release_year", cleaned.optInt("release_year"))
+                                }
+                                if (game.optString("genres", "").isBlank() && cleaned.optString("genres", "").isNotBlank()) {
+                                    put("genres", cleaned.optString("genres"))
+                                }
+                            }
+                            db.updateGame(id, patch)
+                        }
+                        call.respondJson(JSONObject().apply {
+                            put("ok", true)
+                            put("cleaned", cleaned)
+                            put("game", db.getGameRow(id))
+                        })
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error limpiando nombre con IA"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/games/ai/clean-names-batch") {
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(uid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede limpiar nombres en lote."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
+                    try {
+                        val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val limit = body.optInt("limit", 20).coerceIn(1, 30)
+                        val games = db.listGames(null, null, null, null, false, "recent")
+                        var checked = 0
+                        var updated = 0
+                        val errors = JSONArray()
+                        for (i in 0 until minOf(games.length(), limit)) {
+                            val g = games.getJSONObject(i)
+                            if (g.optBoolean("is_missing", false)) continue
+                            checked++
+                            try {
+                                val rawName = g.optString("rel_path", "").ifBlank { g.optString("title", "") }
+                                val cleaned = AiAssistant.cleanGameName(db, rawName, g.optString("platform", ""))
+                                val newTitle = cleaned.optString("title", "")
+                                if (newTitle.isNotBlank() && (newTitle != g.optString("title") || (g.optString("genres", "").isBlank() && cleaned.optString("genres", "").isNotBlank()))) {
+                                    val patch = JSONObject().apply {
+                                        put("title", newTitle)
+                                        put("platform", cleaned.optString("platform", g.optString("platform", "PC")))
+                                        if (g.isNull("release_year") && !cleaned.isNull("release_year")) {
+                                            put("release_year", cleaned.optInt("release_year"))
+                                        }
+                                        if (g.optString("genres", "").isBlank() && cleaned.optString("genres", "").isNotBlank()) {
+                                            put("genres", cleaned.optString("genres"))
+                                        }
+                                    }
+                                    db.updateGame(g.getLong("id"), patch)
+                                    updated++
+                                }
+                            } catch (e: Exception) {
+                                val msg = e.message ?: ""
+                                errors.put(JSONObject().put("id", g.getLong("id")).put("error", msg))
+                                if (msg.contains("401") || msg.contains("403") || msg.contains("desactivado")) break
+                            }
+                        }
+                        call.respondJson(JSONObject().apply {
+                            put("ok", true)
+                            put("checked", checked)
+                            put("updated", updated)
+                            put("errors", errors)
+                        })
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error en limpieza por lote"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/games/{id}/ai/improve-metadata") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val game = db.getGameRow(id)
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    try {
+                        val rawName = game.optString("rel_path", "").ifBlank { game.optString("title", "") }
+                        val cleaned = AiAssistant.cleanGameName(db, rawName, game.optString("platform", ""))
+                        val targetTitle = cleaned.optString("title", "").ifBlank { game.optString("title", "") }
+                        val targetPlatform = cleaned.optString("platform", "").ifBlank { game.optString("platform", "PC") }
+
+                        var coverUrl = game.optString("cover_url", "")
+                        var backdropUrl = game.optString("backdrop_url", "")
+                        var steamDesc = game.optString("description", "")
+                        var releaseYear = if (!game.isNull("release_year")) game.optInt("release_year", 0) else cleaned.optInt("release_year", 0)
+
+                        if (coverUrl.isBlank() && db.getSetting("steamgriddb_api_key", "").isNotBlank()) {
+                            runCatching {
+                                val sg = searchSteamGridDb(targetTitle)
+                                if (sg.length() > 0) {
+                                    val first = sg.getJSONObject(0)
+                                    if (first.optString("cover_url", "").isNotBlank()) coverUrl = first.optString("cover_url")
+                                    if (backdropUrl.isBlank()) backdropUrl = first.optString("backdrop_url", "")
+                                }
+                            }
+                        }
+                        runCatching {
+                            val st = searchSteam(targetTitle)
+                            if (st.length() > 0) {
+                                val first = st.getJSONObject(0)
+                                if (coverUrl.isBlank()) coverUrl = first.optString("cover_url", "")
+                                if (backdropUrl.isBlank()) backdropUrl = first.optString("backdrop_url", "")
+                                if (steamDesc.isBlank()) steamDesc = first.optString("description", "")
+                                if (releaseYear <= 1970 && !first.isNull("release_year")) releaseYear = first.optInt("release_year", 0)
+                            }
+                        }
+
+                        val aiMeta = AiAssistant.generateSpanishSynopsis(db, targetTitle, steamDesc, targetPlatform)
+                        val finalDesc = aiMeta.optString("description", "").ifBlank { steamDesc }
+                        val finalGenres = aiMeta.optString("genres", "").ifBlank { cleaned.optString("genres", "").ifBlank { game.optString("genres", "") } }
+                        if (releaseYear <= 1970 && !aiMeta.isNull("release_year")) releaseYear = aiMeta.optInt("release_year", 0)
+
+                        val patch = JSONObject().apply {
+                            put("title", targetTitle)
+                            put("platform", targetPlatform)
+                            if (coverUrl.isNotBlank()) put("cover_url", coverUrl)
+                            if (backdropUrl.isNotBlank()) put("backdrop_url", backdropUrl)
+                            if (finalDesc.isNotBlank()) put("description", finalDesc)
+                            if (finalGenres.isNotBlank()) put("genres", finalGenres)
+                            if (releaseYear > 1970) put("release_year", releaseYear)
+                        }
+                        db.updateGame(id, patch)
+                        call.respondJson(JSONObject().put("ok", true).put("game", db.getGameRow(id)))
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error mejorando metadatos con IA"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                post("/api/games/{id}/ai/suggest-saves") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val game = db.getGameRow(id)
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    try {
+                        val suggestions = AiAssistant.suggestSavePaths(db, game.optString("title", ""), game.optString("platform", "PC"))
+                        call.respondJson(JSONObject().put("ok", true).put("suggestions", suggestions))
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error sugiriendo rutas con IA"), HttpStatusCode.BadRequest)
+                    }
+                }
+
                 // Downloads (HTTP Range via PartialContent + streaming ZIP for folders + SAF USB support)
                 get("/api/files/{fileId}/download") {
                     val fileId = call.parameters["fileId"]?.toLongOrNull() ?: 0L
@@ -1757,6 +1949,12 @@ class GameFinHttpServer(
             put("has_steam_key", db.getSetting("steam_api_key", "").isNotBlank())
             put("has_rawg_key", db.getSetting("rawg_api_key", "").isNotBlank())
             put("has_steamgriddb_key", db.getSetting("steamgriddb_api_key", "").isNotBlank())
+            val aiCfg = AiAssistant.getConfig(db)
+            put("ai_enabled", aiCfg.enabled)
+            put("ai_provider", aiCfg.provider)
+            put("ai_base_url", aiCfg.baseUrl)
+            put("ai_model", aiCfg.model)
+            put("has_ai_key", aiCfg.apiKey.isNotBlank())
             put("drive_enabled", drive.enabled)
             put("drive_prefer_restore", drive.preferRestore)
             put("drive_bridge_url", drive.bridgeUrl)

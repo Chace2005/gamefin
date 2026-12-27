@@ -472,6 +472,129 @@ export default async function gamesRoutes(app) {
     return { ok: true, checked: games.length, updated };
   });
 
+  app.post('/api/games/:id/ai/clean-name', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    try {
+      const { cleanGameNameWithAi } = await import('../ai.js');
+      const cleaned = await cleanGameNameWithAi(game.rel_path || game.title, game.platform || '');
+      if (req.body?.apply !== false) {
+        db.prepare(
+          `UPDATE games SET title = ?, platform = ?, release_year = COALESCE(release_year, ?),
+           genres = CASE WHEN genres IS NULL OR genres = '' THEN ? ELSE genres END,
+           updated_at = datetime('now') WHERE id = ?`
+        ).run(cleaned.title, cleaned.platform || game.platform, cleaned.release_year, cleaned.genres || '', id);
+      }
+      return { ok: true, cleaned, game: enrichGameRow(db.prepare('SELECT * FROM games WHERE id = ?').get(id)) };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/games/ai/clean-names-batch', async (req, reply) => {
+    const userId = getActiveUserId(req);
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    if (hasUsers && !isAdminUser(userId)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede limpiar nombres en lote.' });
+    }
+    try {
+      const { cleanGameNameWithAi } = await import('../ai.js');
+      const limit = Math.min(30, Math.max(1, Number(req.body?.limit || 20)));
+      const games = db.prepare('SELECT * FROM games WHERE is_missing = 0 ORDER BY id DESC LIMIT ?').all(limit);
+      let updated = 0;
+      const errors = [];
+      for (const g of games) {
+        try {
+          const cleaned = await cleanGameNameWithAi(g.rel_path || g.title, g.platform || '');
+          if (cleaned.title && (cleaned.title !== g.title || (!g.genres && cleaned.genres))) {
+            db.prepare(
+              `UPDATE games SET title = ?, platform = ?, release_year = COALESCE(release_year, ?),
+               genres = CASE WHEN genres IS NULL OR genres = '' THEN ? ELSE genres END,
+               updated_at = datetime('now') WHERE id = ?`
+            ).run(cleaned.title, cleaned.platform || g.platform, cleaned.release_year, cleaned.genres || '', g.id);
+            updated += 1;
+          }
+        } catch (e) {
+          errors.push({ id: g.id, error: e.message });
+          if (String(e.message).includes('401') || String(e.message).includes('403') || String(e.message).includes('desactivado')) break;
+        }
+      }
+      return { ok: true, checked: games.length, updated, errors };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/games/:id/ai/improve-metadata', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    try {
+      const { cleanGameNameWithAi, generateSpanishSynopsisWithAi } = await import('../ai.js');
+      const cleaned = await cleanGameNameWithAi(game.rel_path || game.title, game.platform || '');
+      const targetTitle = cleaned.title || game.title;
+      const targetPlatform = cleaned.platform || game.platform || 'PC';
+
+      let coverUrl = game.cover_url || '';
+      let backdropUrl = game.backdrop_url || '';
+      let steamDesc = game.description || '';
+      let releaseYear = game.release_year || cleaned.release_year || null;
+
+      if (!coverUrl) {
+        try {
+          const sg = await searchSteamGridDbMetadata(targetTitle);
+          if (sg[0]?.cover_url) {
+            coverUrl = sg[0].cover_url;
+            backdropUrl = backdropUrl || sg[0].backdrop_url || '';
+          }
+        } catch {}
+      }
+      try {
+        const st = await searchSteamMetadata(targetTitle);
+        if (st[0]) {
+          if (!coverUrl && st[0].cover_url) coverUrl = st[0].cover_url;
+          if (!backdropUrl && st[0].backdrop_url) backdropUrl = st[0].backdrop_url;
+          if (!steamDesc && st[0].description) steamDesc = st[0].description;
+          if (!releaseYear && st[0].release_year) releaseYear = st[0].release_year;
+        }
+      } catch {}
+
+      const aiMeta = await generateSpanishSynopsisWithAi(targetTitle, steamDesc, targetPlatform);
+      const finalDesc = aiMeta.description || steamDesc;
+      const finalGenres = aiMeta.genres || cleaned.genres || game.genres || '';
+      const finalYear = releaseYear || aiMeta.release_year || null;
+
+      db.prepare(
+        `UPDATE games
+         SET title = ?, platform = ?, cover_url = ?, backdrop_url = ?,
+             description = ?, genres = ?, release_year = ?, updated_at = datetime('now')
+         WHERE id = ?`
+      ).run(targetTitle, targetPlatform, coverUrl, backdropUrl, finalDesc, finalGenres, finalYear, id);
+
+      return { ok: true, game: enrichGameRow(db.prepare('SELECT * FROM games WHERE id = ?').get(id)) };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/games/:id/ai/suggest-saves', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    try {
+      const { suggestSavePathsWithAi } = await import('../ai.js');
+      const suggestions = await suggestSavePathsWithAi(game.title, game.platform || 'PC');
+      return { ok: true, suggestions };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
   // Record playtime (seconds) from Windows / Bazzite clients
   app.post('/api/games/:id/playtime', async (req, reply) => {
     const id = Number(req.params.id);

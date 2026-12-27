@@ -144,6 +144,28 @@ export const api = {
     request(`/api/metadata/search?q=${encodeURIComponent(q)}&provider=${encodeURIComponent(provider)}`),
   autoFetchCovers: () => request('/api/games/auto-covers', { method: 'POST' }),
   autoFetchTags: () => request('/api/games/auto-tags', { method: 'POST' }),
+  testAi: (body = null) =>
+    request('/api/ai/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    }),
+  aiCleanName: (id, apply = true) =>
+    request(`/api/games/${id}/ai/clean-name`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apply }),
+    }),
+  aiCleanNamesBatch: (limit = 20) =>
+    request('/api/games/ai/clean-names-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ limit }),
+    }),
+  aiImproveMetadata: (id) =>
+    request(`/api/games/${id}/ai/improve-metadata`, { method: 'POST' }),
+  aiSuggestSaves: (id) =>
+    request(`/api/games/${id}/ai/suggest-saves`, { method: 'POST' }),
   checkUpdate: () => request('/api/update/check'),
 
   // Cloud Saves

@@ -70,6 +70,7 @@ export default function GameDetailModal({ gameId, isAdmin = true, onClose, onUpd
   const [searchingRawg, setSearchingRawg] = useState(false);
   const [saveSuggestions, setSaveSuggestions] = useState([]);
   const [detectingSaves, setDetectingSaves] = useState(false);
+  const [aiBusy, setAiBusy] = useState(''); // '' | 'clean' | 'meta' | 'saves'
   const [verifyingSha, setVerifyingSha] = useState(false);
   const [queuingInstall, setQueuingInstall] = useState(false);
 
@@ -622,13 +623,64 @@ export default function GameDetailModal({ gameId, isAdmin = true, onClose, onUpd
                       </button>
                     </div>
 
-                    {data.game.save_path_hint && (
-                      <p className="text-xs text-slate-400">
-                        Ruta habitual de saves:{' '}
-                        <code className="px-1.5 py-0.5 rounded bg-jf-bg text-emerald-300">
-                          {data.game.save_path_hint}
-                        </code>
-                      </p>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      {data.game.save_path_hint ? (
+                        <p className="text-xs text-slate-400">
+                          Ruta habitual de saves:{' '}
+                          <code className="px-1.5 py-0.5 rounded bg-jf-bg text-emerald-300">
+                            {data.game.save_path_hint}
+                          </code>
+                        </p>
+                      ) : (
+                        <p className="text-xs text-slate-500">Sin ruta de guardado configurada todavía.</p>
+                      )}
+                      <button
+                        type="button"
+                        disabled={Boolean(aiBusy)}
+                        onClick={async () => {
+                          setAiBusy('saves');
+                          setError('');
+                          setNotice('');
+                          try {
+                            const res = await api.aiSuggestSaves(gameId);
+                            setSaveSuggestions(res.suggestions || []);
+                            if (!(res.suggestions || []).length) {
+                              setNotice('La IA no encontró rutas específicas para este juego.');
+                            }
+                          } catch (err) {
+                            setError(err.message);
+                          } finally {
+                            setAiBusy('');
+                          }
+                        }}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-fuchsia-600/20 hover:bg-fuchsia-600/30 border border-fuchsia-500/40 text-xs font-medium text-fuchsia-200 transition disabled:opacity-50"
+                      >
+                        {aiBusy === 'saves' ? 'Consultando IA...' : '🤖 Sugerir ruta de guardado con IA'}
+                      </button>
+                    </div>
+
+                    {saveSuggestions.length > 0 && (
+                      <div className="space-y-1">
+                        {saveSuggestions.map((s, idx) => (
+                          <button
+                            key={idx}
+                            type="button"
+                            onClick={async () => {
+                              await api.updateGame(gameId, { save_path_hint: s.path });
+                              setSaveSuggestions([]);
+                              setNotice(`✓ Ruta de guardado aplicada: ${s.path}`);
+                              await load();
+                              onUpdated();
+                            }}
+                            className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-jf-bg hover:bg-jf-border border border-fuchsia-500/30 text-left text-xs transition"
+                          >
+                            <code className="text-emerald-300 truncate">{s.path}</code>
+                            <span className="text-[10px] text-slate-400 shrink-0">
+                              {s.platform ? `${s.platform} • ` : ''}{s.note}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
                     )}
 
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -740,11 +792,59 @@ export default function GameDetailModal({ gameId, isAdmin = true, onClose, onUpd
               {/* EDIT METADATA TAB */}
               {tab === 'edit' && (
                 <div className="space-y-5">
-                  {/* SteamGridDB / Steam / RAWG lookup */}
+                  {/* SteamGridDB / Steam / RAWG lookup + AI Assistant */}
                   <div className="p-4 rounded-xl bg-jf-card/60 border border-jf-border space-y-3">
-                    <h3 className="text-sm font-semibold text-white">
-                      Descargar carátula y metadatos (SteamGridDB / Steam / RAWG)
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-sm font-semibold text-white">
+                        Descargar carátula y metadatos (SteamGridDB / Steam / RAWG)
+                      </h3>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(aiBusy)}
+                          onClick={async () => {
+                            setAiBusy('clean');
+                            setError('');
+                            setNotice('');
+                            try {
+                              const res = await api.aiCleanName(gameId, true);
+                              setNotice(`🤖 Nombre limpiado con IA: "${res.cleaned?.title || res.game?.title}"`);
+                              await load();
+                              onUpdated();
+                            } catch (err) {
+                              setError(err.message);
+                            } finally {
+                              setAiBusy('');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-fuchsia-600/20 hover:bg-fuchsia-600/30 border border-fuchsia-500/40 text-xs font-semibold text-fuchsia-200 transition disabled:opacity-50"
+                        >
+                          {aiBusy === 'clean' ? 'Limpiando...' : '🤖 Arreglar nombre'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(aiBusy)}
+                          onClick={async () => {
+                            setAiBusy('meta');
+                            setError('');
+                            setNotice('');
+                            try {
+                              await api.aiImproveMetadata(gameId);
+                              setNotice('✨ Título, carátula, géneros y sinopsis en español mejorados con IA.');
+                              await load();
+                              onUpdated();
+                            } catch (err) {
+                              setError(err.message);
+                            } finally {
+                              setAiBusy('');
+                            }
+                          }}
+                          className="px-2.5 py-1.5 rounded-lg bg-gradient-to-r from-fuchsia-600/80 to-jf-purple/80 hover:opacity-90 text-xs font-semibold text-white transition disabled:opacity-50"
+                        >
+                          {aiBusy === 'meta' ? 'Mejorando con IA...' : '✨ Mejorar carátula y sinopsis (ES)'}
+                        </button>
+                      </div>
+                    </div>
                     <div className="flex flex-wrap gap-2">
                       <select
                         value={metadataProvider}
