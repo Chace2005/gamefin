@@ -185,40 +185,60 @@ export const api = {
         throw new Error(`No se pudo iniciar subida a Google Drive (HTTP ${initRes.status}): ${errTxt.slice(0, 160)}`);
       }
 
-      // Google Drive Resumable Upload requires chunk sizes to be multiples of 256 KiB (8 MiB = 32 * 256 KiB)
-      const CHUNK_SIZE = 8 * 1024 * 1024;
+      // Single continuous PUT stream via XHR saturates full fiber bandwidth (no 8 MB round-trip stalls)
+      // while still reporting smooth real-time progress and supporting instant cancellation.
       const startTime = Date.now();
-      let offset = 0;
+      await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open('PUT', sessionUrl, true);
+        xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
 
-      while (offset < file.size) {
-        if (signal?.aborted) {
-          throw new Error('Subida cancelada por el usuario.');
+        const onAbort = () => {
+          try { xhr.abort(); } catch {}
+          reject(new Error('Subida cancelada por el usuario.'));
+        };
+        if (signal) {
+          if (signal.aborted) return onAbort();
+          signal.addEventListener('abort', onAbort, { once: true });
         }
-        const end = Math.min(offset + CHUNK_SIZE, file.size);
-        const chunk = file.slice(offset, end);
-        const putRes = await fetch(sessionUrl, {
-          method: 'PUT',
-          headers: {
-            'Content-Type': file.type || 'application/octet-stream',
-            'Content-Range': `bytes ${offset}-${end - 1}/${file.size}`,
-          },
-          body: chunk,
-          signal,
-        });
-        // 308 = Resume Incomplete (intermediate chunk OK), 200/201 = Completed
-        if (putRes.status !== 308 && !putRes.ok) {
-          const errTxt = await putRes.text().catch(() => '');
-          throw new Error(`Error subiendo bloque a Google Drive (HTTP ${putRes.status}): ${errTxt.slice(0, 160)}`);
-        }
-        offset = end;
-        const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
-        onProgress?.({
-          uploaded: offset,
-          total: file.size,
-          percent: Math.round((offset / Math.max(1, file.size)) * 100),
-          speedBps: offset / elapsedSec,
-        });
-      }
+
+        xhr.upload.onprogress = (ev) => {
+          const loaded = ev.loaded || 0;
+          const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size;
+          const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+          onProgress?.({
+            uploaded: loaded,
+            total,
+            percent: Math.min(99, Math.round((loaded / Math.max(1, total)) * 100)),
+            speedBps: loaded / elapsedSec,
+          });
+        };
+
+        xhr.onload = () => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          if (xhr.status >= 200 && xhr.status < 300) {
+            const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+            onProgress?.({
+              uploaded: file.size,
+              total: file.size,
+              percent: 100,
+              speedBps: file.size / elapsedSec,
+            });
+            resolve();
+          } else {
+            reject(
+              new Error(`Error subiendo a Google Drive (HTTP ${xhr.status}): ${(xhr.responseText || '').slice(0, 160)}`)
+            );
+          }
+        };
+
+        xhr.onerror = () => {
+          if (signal) signal.removeEventListener('abort', onAbort);
+          reject(new Error('Error de red durante la subida directa a Google Drive.'));
+        };
+
+        xhr.send(file);
+      });
 
       await request(`/api/libraries/${libraryId}/scan`, { method: 'POST' }).catch(() => {});
       return { ok: true, size_bytes: file.size, drive: true };

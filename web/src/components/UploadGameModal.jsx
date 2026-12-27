@@ -67,7 +67,7 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <p className="text-xs text-slate-400">
             {isDrive
-              ? 'Subida directa en bloques de 8 MB a tu Google Drive (sin límite de tamaño y sin pasar por el disco de la tablet).'
+              ? 'Subida directa en flujo continuo a máxima velocidad hacia tu Google Drive (sin límite de tamaño y sin pasar por el disco de la tablet).'
               : 'Transferencia por bloques (4 MB) directa por red local al disco externo de tu servidor sin saturar memoria ni desconectar el disco.'}
           </p>
 
