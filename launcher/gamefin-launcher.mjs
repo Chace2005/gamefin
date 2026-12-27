@@ -40,7 +40,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.16.0';
+const LAUNCHER_VERSION = '0.16.1';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -5279,7 +5279,9 @@ function startPackAndUploadTask(gameId, libraryId, storeOnly = false, rawVersion
   const srcDir = path.resolve(entry.dir);
   if (!fs.existsSync(srcDir)) return { error: `No existe la carpeta del juego: ${srcDir}` };
 
-  const tmpStage = path.join(os.tmpdir(), `gamefin-pack-${Date.now()}`);
+  // Avoid os.tmpdir() (/tmp is RAM tmpfs on Bazzite/Linux and fills up at ~4-8 GB!)
+  const tmpBase = path.dirname(srcDir) || path.join(STATE_DIR, 'tmp');
+  const tmpStage = path.join(tmpBase, `.gamefin-pack-${Date.now()}`);
   const safeBase = String(entry.title || path.basename(srcDir)).replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${gameId}`;
   const cleanVer = String(rawVersion || '').trim().replace(/[^a-zA-Z0-9._-]/g, '');
   const verTag = cleanVer ? (/^v/i.test(cleanVer) ? cleanVer : `v${cleanVer}`) : '';
