@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { getDb, isAdminUser } from '../db.js';
 import {
+  ensureDriveSubfolderPath,
   extractDriveFolderId,
   getFreshDriveAccessToken,
   inferPlatformFromFolderName,
@@ -284,8 +285,12 @@ export default async function librariesRoutes(app) {
       return reply.code(400).send({ error: 'Esta biblioteca no es de Google Drive.' });
     }
     try {
-      const folderId = extractDriveFolderId(lib.path);
+      const subfolder = String(req.body?.subfolder || '').trim();
+      const baseFolderId = extractDriveFolderId(lib.path);
       const token = await getFreshDriveAccessToken(db, rawUid || null);
+      const folderId = subfolder
+        ? await ensureDriveSubfolderPath(token, baseFolderId, subfolder)
+        : baseFolderId;
       return { ok: true, library_id: id, library_name: lib.name, folder_id: folderId, access_token: token };
     } catch (err) {
       return reply.code(502).send({ error: err.message });

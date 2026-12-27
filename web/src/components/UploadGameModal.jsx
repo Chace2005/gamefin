@@ -12,6 +12,11 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
   const [doneMsg, setDoneMsg] = useState('');
   const abortRef = useRef(null);
 
+  const selectedLib = libraries.find((l) => String(l.id) === String(libraryId));
+  const isDrive = Boolean(
+    selectedLib && (selectedLib.kind === 'gdrive' || String(selectedLib.path || '').startsWith('gdrive://'))
+  );
+
   async function handleSubmit(e) {
     e.preventDefault();
     if (!file || !libraryId) return;
@@ -26,10 +31,15 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
         libraryId: Number(libraryId),
         subfolder,
         file,
+        isDrive,
         onProgress: setProgress,
         signal: abortRef.current.signal,
       });
-      setDoneMsg(`¡Subido al disco y biblioteca re-escaneada! (${formatBytes(res.size_bytes)})`);
+      setDoneMsg(
+        isDrive
+          ? `☁️ ¡Subido a Google Drive y biblioteca re-escaneada! (${formatBytes(res.size_bytes)})`
+          : `¡Subido al disco y biblioteca re-escaneada! (${formatBytes(res.size_bytes)})`
+      );
       setFile(null);
       onUploaded();
     } catch (err) {
@@ -45,7 +55,9 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
         <div className="px-6 py-4 border-b border-jf-border flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Upload className="w-5 h-5 text-jf-cyan" />
-            <h2 className="font-semibold text-lg text-white">Subir Juego / DLC al Disco</h2>
+            <h2 className="font-semibold text-lg text-white">
+              {isDrive ? '☁️ Subir Juego / DLC a Google Drive' : 'Subir Juego / DLC al Disco'}
+            </h2>
           </div>
           <button onClick={onClose} disabled={uploading} className="text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
@@ -54,8 +66,9 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
 
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           <p className="text-xs text-slate-400">
-            Transferencia por bloques (4 MB) directa por red local al disco externo de tu servidor
-            sin saturar memoria ni desconectar el disco.
+            {isDrive
+              ? 'Subida directa en bloques de 8 MB a tu Google Drive (sin límite de tamaño y sin pasar por el disco de la tablet).'
+              : 'Transferencia por bloques (4 MB) directa por red local al disco externo de tu servidor sin saturar memoria ni desconectar el disco.'}
           </p>
 
           {error && (
@@ -136,7 +149,13 @@ export default function UploadGameModal({ libraries, onClose, onUploaded }) {
               disabled={uploading || !file || !libraryId}
               className="flex-1 py-2.5 rounded-lg bg-gradient-to-r from-jf-cyan to-jf-purple text-white text-sm font-semibold hover:opacity-90 transition disabled:opacity-50"
             >
-              {uploading ? 'Subiendo por LAN...' : 'Iniciar subida al disco'}
+              {uploading
+                ? isDrive
+                  ? '☁️ Subiendo a Google Drive...'
+                  : 'Subiendo por LAN...'
+                : isDrive
+                ? '☁️ Iniciar subida a Google Drive'
+                : 'Iniciar subida al disco'}
             </button>
             {uploading && (
               <button

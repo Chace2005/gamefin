@@ -406,4 +406,49 @@ object DriveSyncManager {
 
         throw IllegalStateException("No se pudo listar la carpeta de Google Drive. Configurá Google Drive en Ajustes.")
     }
+
+    fun ensureSubfolderPath(token: String, rootFolderId: String, subfolderPath: String): String {
+        val segments = subfolderPath.replace('\\', '/')
+            .split('/')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+        var currentId = rootFolderId
+        for (seg in segments) {
+            val escaped = seg.replace("\\", "\\\\").replace("'", "\\'")
+            val q = URLEncoder.encode(
+                "'$currentId' in parents and name = '$escaped' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+                "UTF-8"
+            )
+            val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true"
+            val (code, raw) = requestWithRedirects(url, "GET", headers = mapOf("Authorization" to "Bearer $token"))
+            var foundId = ""
+            if (code in 200..299) {
+                val arr = JSONObject(raw.ifBlank { "{}" }).optJSONArray("files")
+                if (arr != null && arr.length() > 0) {
+                    foundId = arr.getJSONObject(0).optString("id", "")
+                }
+            }
+            if (foundId.isNotEmpty()) {
+                currentId = foundId
+            } else {
+                val meta = JSONObject().apply {
+                    put("name", seg)
+                    put("mimeType", "application/vnd.google-apps.folder")
+                    put("parents", org.json.JSONArray().put(currentId))
+                }.toString()
+                val (cCode, cRaw) = requestWithRedirects(
+                    "https://www.googleapis.com/drive/v3/files?fields=id",
+                    "POST",
+                    jsonBody = meta,
+                    headers = mapOf("Authorization" to "Bearer $token")
+                )
+                val createdId = if (cCode in 200..299) JSONObject(cRaw.ifBlank { "{}" }).optString("id", "") else ""
+                if (createdId.isEmpty()) {
+                    throw IllegalStateException("No se pudo crear la subcarpeta '$seg' en Google Drive (HTTP $cCode).")
+                }
+                currentId = createdId
+            }
+        }
+        return currentId
+    }
 }

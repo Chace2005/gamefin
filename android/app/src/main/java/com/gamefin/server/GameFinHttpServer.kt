@@ -731,13 +731,20 @@ class GameFinHttpServer(
                         return@post
                     }
                     try {
-                        val folderId = DriveSyncManager.extractFolderId(rawPath)
+                        val reqBody = JSONObject(call.receiveText().ifBlank { "{}" })
+                        val subfolder = reqBody.optString("subfolder", "").trim()
+                        val baseFolderId = DriveSyncManager.extractFolderId(rawPath)
                         val token = DriveSyncManager.getFreshAccessToken(db, reqUid)
+                        val targetFolderId = if (subfolder.isNotEmpty()) {
+                            DriveSyncManager.ensureSubfolderPath(token, baseFolderId, subfolder)
+                        } else {
+                            baseFolderId
+                        }
                         call.respondJson(JSONObject().apply {
                             put("ok", true)
                             put("library_id", id)
                             put("library_name", lib.optString("name", ""))
-                            put("folder_id", folderId)
+                            put("folder_id", targetFolderId)
                             put("access_token", token)
                         })
                     } catch (e: Exception) {

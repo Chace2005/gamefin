@@ -150,8 +150,80 @@ export const api = {
   },
   deleteSave: (saveId) => request(`/api/saves/${saveId}`, { method: 'DELETE' }),
 
-  // Chunked upload directly to external disk (4 MB chunks)
-  uploadGameFile: async ({ libraryId, subfolder, file, onProgress, signal }) => {
+  // Chunked upload directly to external disk (4 MB chunks) OR directly to Google Drive (8 MB resumable chunks)
+  uploadGameFile: async ({ libraryId, subfolder, file, isDrive = false, onProgress, signal }) => {
+    if (isDrive) {
+      const tok = await request(`/api/libraries/${libraryId}/drive-upload-token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ subfolder: subfolder || '' }),
+      });
+      if (!tok.access_token || !tok.folder_id) {
+        throw new Error(tok.error || 'No se pudo obtener token de Google Drive.');
+      }
+
+      const initRes = await fetch(
+        'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${tok.access_token}`,
+            'Content-Type': 'application/json; charset=UTF-8',
+            'X-Upload-Content-Type': file.type || 'application/octet-stream',
+            'X-Upload-Content-Length': String(file.size),
+          },
+          body: JSON.stringify({
+            name: file.name,
+            parents: [tok.folder_id],
+          }),
+          signal,
+        }
+      );
+      const sessionUrl = initRes.headers.get('location');
+      if (!initRes.ok || !sessionUrl) {
+        const errTxt = await initRes.text().catch(() => '');
+        throw new Error(`No se pudo iniciar subida a Google Drive (HTTP ${initRes.status}): ${errTxt.slice(0, 160)}`);
+      }
+
+      // Google Drive Resumable Upload requires chunk sizes to be multiples of 256 KiB (8 MiB = 32 * 256 KiB)
+      const CHUNK_SIZE = 8 * 1024 * 1024;
+      const startTime = Date.now();
+      let offset = 0;
+
+      while (offset < file.size) {
+        if (signal?.aborted) {
+          throw new Error('Subida cancelada por el usuario.');
+        }
+        const end = Math.min(offset + CHUNK_SIZE, file.size);
+        const chunk = file.slice(offset, end);
+        const putRes = await fetch(sessionUrl, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': file.type || 'application/octet-stream',
+            'Content-Range': `bytes ${offset}-${end - 1}/${file.size}`,
+          },
+          body: chunk,
+          signal,
+        });
+        // 308 = Resume Incomplete (intermediate chunk OK), 200/201 = Completed
+        if (putRes.status !== 308 && !putRes.ok) {
+          const errTxt = await putRes.text().catch(() => '');
+          throw new Error(`Error subiendo bloque a Google Drive (HTTP ${putRes.status}): ${errTxt.slice(0, 160)}`);
+        }
+        offset = end;
+        const elapsedSec = Math.max(0.1, (Date.now() - startTime) / 1000);
+        onProgress?.({
+          uploaded: offset,
+          total: file.size,
+          percent: Math.round((offset / Math.max(1, file.size)) * 100),
+          speedBps: offset / elapsedSec,
+        });
+      }
+
+      await request(`/api/libraries/${libraryId}/scan`, { method: 'POST' }).catch(() => {});
+      return { ok: true, size_bytes: file.size, drive: true };
+    }
+
     const CHUNK_SIZE = 4 * 1024 * 1024;
     const init = await request('/api/uploads/init', {
       method: 'POST',

@@ -315,3 +315,47 @@ export async function listDriveFolder(db, rawFolderId, userId = null) {
 
   throw new Error('No se pudo listar la carpeta de Google Drive. Configurá Google Drive en Ajustes.');
 }
+
+export async function ensureDriveSubfolderPath(token, rootFolderId, subfolderPath = '') {
+  const segments = String(subfolderPath || '')
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((s) => s.trim())
+    .filter((s) => s && s !== '.' && s !== '..');
+  let currentId = rootFolderId;
+  for (const seg of segments) {
+    const escaped = seg.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    const q = encodeURIComponent(
+      `'${currentId}' in parents and name = '${escaped}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`
+    );
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+      { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) }
+    );
+    const data = res.ok ? await res.json().catch(() => ({})) : {};
+    const existing = data.files?.[0]?.id;
+    if (existing) {
+      currentId = existing;
+    } else {
+      const cRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: JSON.stringify({
+          name: seg,
+          mimeType: 'application/vnd.google-apps.folder',
+          parents: [currentId],
+        }),
+        signal: AbortSignal.timeout(15000),
+      });
+      const cData = await cRes.json().catch(() => ({}));
+      if (!cRes.ok || !cData.id) {
+        throw new Error(`No se pudo crear la subcarpeta '${seg}' en Google Drive (HTTP ${cRes.status}).`);
+      }
+      currentId = cData.id;
+    }
+  }
+  return currentId;
+}
