@@ -27,6 +27,7 @@ export const KNOWN_SAVE_PATHS = [
   { match: /dark\s*souls\s*3|dark\s*souls\s*iii/i, paths: ['%APPDATA%/DarkSoulsIII'], note: 'FromSoftware AppData' },
   { match: /dark\s*souls\s*remastered/i, paths: ['%DOCUMENTS%/NBGI/DARK SOULS REMASTERED'], note: 'Documents NBGI' },
   { match: /sekiro/i, paths: ['%APPDATA%/Sekiro'], note: 'FromSoftware AppData' },
+  { match: /stellar\s*blade/i, paths: ['%LOCALAPPDATA%/SB/Saved/SaveGames'], note: 'Stellar Blade UE4 LocalAppData' },
   { match: /cyberpunk\s*2077/i, paths: ['%USERPROFILE%/Saved Games/CD Projekt Red/Cyberpunk 2077'], note: 'Saved Games CDPR' },
   { match: /witcher\s*3|wild\s*hunt/i, paths: ['%DOCUMENTS%/The Witcher 3/gamesaves'], note: 'Documents Witcher 3' },
   { match: /gta\s*(v|5)|grand\s*theft\s*auto\s*(v|5)/i, paths: ['%DOCUMENTS%/Rockstar Games/GTA V/Profiles'], note: 'Rockstar Documents' },

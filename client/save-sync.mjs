@@ -61,6 +61,10 @@ export function isMachineConfigFile(relPath) {
   if (!norm) return false;
   if (MACHINE_CONFIG_DIR_RE.test(norm)) return true;
   const base = path.posix.basename(norm);
+  // Exclude machine/display/settings .sav files (e.g. StellarBladeSetting.sav, UserSettings.sav, GraphicsConfig.sav)
+  if (/(?:^|[^a-z])(?:setting|settings|config|graphics|display|video|options|keybind|systemdata|usersettings)(?:s|\d*)?\.(?:sav|save)$/i.test(base) || /setting\.sav$/i.test(base)) {
+    return true;
+  }
   // Never exclude files that explicitly look like savegame slots
   if (/\.(sl2|sav|save|srm|ess|fos|slot|state)$/i.test(base)) return false;
   return MACHINE_CONFIG_FILE_RE.test(base);

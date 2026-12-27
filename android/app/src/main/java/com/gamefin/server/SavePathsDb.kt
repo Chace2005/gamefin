@@ -28,6 +28,7 @@ object SavePathsDb {
         Rule(Regex("elden\\s*ring", RegexOption.IGNORE_CASE), listOf("%APPDATA%/EldenRing"), "FromSoftware AppData"),
         Rule(Regex("dark\\s*souls\\s*(3|iii)", RegexOption.IGNORE_CASE), listOf("%APPDATA%/DarkSoulsIII"), "FromSoftware AppData"),
         Rule(Regex("sekiro", RegexOption.IGNORE_CASE), listOf("%APPDATA%/Sekiro"), "FromSoftware AppData"),
+        Rule(Regex("stellar\\s*blade", RegexOption.IGNORE_CASE), listOf("%LOCALAPPDATA%/SB/Saved/SaveGames"), "Stellar Blade UE4 LocalAppData"),
         Rule(Regex("cyberpunk\\s*2077", RegexOption.IGNORE_CASE), listOf("%USERPROFILE%/Saved Games/CD Projekt Red/Cyberpunk 2077"), "Saved Games CDPR"),
         Rule(Regex("witcher\\s*3|wild\\s*hunt", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/The Witcher 3/gamesaves"), "Documents Witcher 3"),
         Rule(Regex("gta\\s*(v|5)|grand\\s*theft\\s*auto\\s*(v|5)", RegexOption.IGNORE_CASE), listOf("%DOCUMENTS%/Rockstar Games/GTA V/Profiles"), "Rockstar Documents"),
