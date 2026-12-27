@@ -40,12 +40,13 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.15.1';
+const LAUNCHER_VERSION = '0.16.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
 const EMULATORS_PATH = path.join(STATE_DIR, 'emulators.json');
 const CONFIG_PATH = path.join(STATE_DIR, 'launcher-config.json');
+const CATALOG_CACHE_PATH = path.join(STATE_DIR, 'catalog-cache.json');
 
 function getActiveRegistryPath() {
   return getRegistryPathForActiveProfile();
@@ -2560,9 +2561,10 @@ const HTML_UI = `<!doctype html>
           pollTask();
         }
         document.getElementById('onlineDot').classList.remove('offline');
-        document.getElementById('serverName').textContent = sys?.hostname || 'GameFin';
-        document.getElementById('serverUrlLabel').textContent =
-          (state.viaTailscale ? '🌍 Tailscale • ' : '🏠 ') + (state.activeServer || state.server || state.tailscaleServer);
+        document.getElementById('serverName').textContent = res.driveFallbackMode ? 'GameFin Nube' : (sys?.hostname || 'GameFin');
+        document.getElementById('serverUrlLabel').textContent = res.driveFallbackMode
+          ? '☁️ Modo Respaldo (Google Drive) • Tablet apagada'
+          : (state.viaTailscale ? '🌍 Tailscale • ' : '🏠 ') + (state.activeServer || state.server || state.tailscaleServer);
 
         const batEl = document.getElementById('tabletBattery');
         if (sys?.battery) {
@@ -5735,7 +5737,72 @@ const server = http.createServer(async (req, res) => {
       const cfg = readJson(CONFIG_PATH, {});
       const route = await resolveActiveServer(cfg);
       const localInstalled = readJson(getActiveRegistryPath(), {});
-      if (!route.url) return json({ games: [], installed: localInstalled, otherDevices: {} });
+
+      const loadDriveFallbackResponse = async () => {
+        const fb = cfg.driveFallback || {};
+        const bridgeUrl = fb.sharedBridgeUrl || fb.bridgeUrl || '';
+        const bridgeSecret = fb.sharedBridgeSecret || fb.bridgeSecret || '';
+        let fallbackGames = null;
+        if (bridgeUrl) {
+          try {
+            const tu = new URL(bridgeUrl);
+            tu.searchParams.set('action', 'token');
+            if (bridgeSecret) tu.searchParams.set('secret', bridgeSecret);
+            const tRes = await _origLauncherFetch(tu, { signal: AbortSignal.timeout(10000) });
+            const tData = await tRes.json().catch(() => ({}));
+            if (tRes.ok && tData.accessToken) {
+              const parentClause = fb.catalogFolderId ? `'${fb.catalogFolderId}' in parents and ` : '';
+              const q = encodeURIComponent(`${parentClause}name = 'gamefin-catalog.json' and trashed = false`);
+              const sRes = await _origLauncherFetch(
+                `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+                { headers: { Authorization: `Bearer ${tData.accessToken}` }, signal: AbortSignal.timeout(10000) }
+              );
+              const sData = sRes.ok ? await sRes.json().catch(() => ({})) : {};
+              const fid = sData.files?.[0]?.id;
+              if (fid) {
+                const cRes = await _origLauncherFetch(
+                  `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fid)}?alt=media`,
+                  { headers: { Authorization: `Bearer ${tData.accessToken}` }, signal: AbortSignal.timeout(15000) }
+                );
+                if (cRes.ok) {
+                  const snap = await cRes.json().catch(() => null);
+                  if (snap && Array.isArray(snap.games)) {
+                    fallbackGames = snap.games;
+                    writeJson(CATALOG_CACHE_PATH, { updated_at: snap.updated_at || new Date().toISOString(), games: fallbackGames });
+                  }
+                }
+              }
+            }
+          } catch {}
+        }
+        if (!fallbackGames) {
+          const cached = readJson(CATALOG_CACHE_PATH, {});
+          if (Array.isArray(cached.games) && cached.games.length > 0) {
+            fallbackGames = cached.games;
+          }
+        }
+        if (!fallbackGames) {
+          return json({ games: [], installed: localInstalled, otherDevices: {} });
+        }
+        const prof = getActiveProfileFromConfig();
+        const isAdmin = !prof.id || Boolean(prof.is_admin);
+        const filtered = fallbackGames.filter((g) => {
+          if (!isAdmin && g.is_hidden) return false;
+          const isDrive = String(g.abs_path || '').startsWith('gdrive://');
+          const isInst = Boolean(localInstalled[String(g.id)]);
+          return isDrive || isInst;
+        });
+        return json({
+          games: filtered,
+          installed: localInstalled,
+          otherDevices: {},
+          activeServer: 'Google Drive (Respaldo)',
+          viaTailscale: false,
+          driveFallbackMode: true,
+        });
+      };
+
+      if (!route.url) return await loadDriveFallbackResponse();
       const myHost = os.hostname();
       // Report our installed games in background so other PCs/Bazzite know what we have
       fetch(`${route.url}/api/devices/installs`, {
@@ -5745,32 +5812,66 @@ const server = http.createServer(async (req, res) => {
         signal: AbortSignal.timeout(3000),
       }).catch(() => {});
 
-      const [r, devRes] = await Promise.all([
-        fetch(`${route.url}/api/games`, { signal: AbortSignal.timeout(8000) }),
-        fetch(`${route.url}/api/devices/installs`, { signal: AbortSignal.timeout(3500) }).catch(() => null),
-      ]);
-      const data = await r.json();
-      const otherDevices = {};
-      if (devRes && devRes.ok) {
-        try {
-          const devData = await devRes.json();
-          for (const [devName, info] of Object.entries(devData.devices || {})) {
-            if (devName === myHost) continue;
-            for (const gid of info?.games || []) {
-              const k = String(gid);
-              if (!otherDevices[k]) otherDevices[k] = [];
-              if (!otherDevices[k].includes(devName)) otherDevices[k].push(devName);
+      // Sync Drive fallback credentials in background (so PC/Bazzite is ready if tablet goes offline)
+      const lastFbSync = Number(cfg.driveFallback?.syncedAt || 0);
+      if (Date.now() - lastFbSync > 10 * 60 * 1000) {
+        fetch(`${route.url}/api/drive/fallback-credentials`, { signal: AbortSignal.timeout(4000) })
+          .then((fr) => (fr.ok ? fr.json() : null))
+          .then((fbData) => {
+            if (fbData && (fbData.bridge_url || fbData.shared_bridge_url)) {
+              const latestCfg = readJson(CONFIG_PATH, {});
+              latestCfg.driveFallback = {
+                enabled: Boolean(fbData.enabled),
+                bridgeUrl: fbData.bridge_url || '',
+                bridgeSecret: fbData.bridge_secret || '',
+                folderId: fbData.folder_id || '',
+                sharedBridgeUrl: fbData.shared_bridge_url || fbData.bridge_url || '',
+                sharedBridgeSecret: fbData.shared_bridge_secret || fbData.bridge_secret || '',
+                catalogFolderId: fbData.catalog_folder_id || '',
+                syncedAt: Date.now(),
+              };
+              writeJson(CONFIG_PATH, latestCfg);
             }
-          }
-        } catch {}
+          })
+          .catch(() => {});
       }
-      return json({
-        games: data.games || [],
-        installed: localInstalled,
-        otherDevices,
-        activeServer: route.url,
-        viaTailscale: route.viaTailscale,
-      });
+
+      try {
+        const [r, devRes] = await Promise.all([
+          fetch(`${route.url}/api/games`, { signal: AbortSignal.timeout(8000) }),
+          fetch(`${route.url}/api/devices/installs`, { signal: AbortSignal.timeout(3500) }).catch(() => null),
+        ]);
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const data = await r.json();
+        const gamesList = data.games || [];
+        try {
+          writeJson(CATALOG_CACHE_PATH, { updated_at: new Date().toISOString(), games: gamesList });
+        } catch {}
+        const otherDevices = {};
+        if (devRes && devRes.ok) {
+          try {
+            const devData = await devRes.json();
+            for (const [devName, info] of Object.entries(devData.devices || {})) {
+              if (devName === myHost) continue;
+              for (const gid of info?.games || []) {
+                const k = String(gid);
+                if (!otherDevices[k]) otherDevices[k] = [];
+                if (!otherDevices[k].includes(devName)) otherDevices[k].push(devName);
+              }
+            }
+          } catch {}
+        }
+        return json({
+          games: gamesList,
+          installed: localInstalled,
+          otherDevices,
+          activeServer: route.url,
+          viaTailscale: route.viaTailscale,
+          driveFallbackMode: false,
+        });
+      } catch {
+        return await loadDriveFallbackResponse();
+      }
     }
     if (url.pathname.startsWith('/launcher/api/games/') && req.method === 'PATCH') {
       const id = url.pathname.split('/').pop();

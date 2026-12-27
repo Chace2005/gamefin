@@ -228,6 +228,32 @@ class GameFinHttpServer(
                     })
                 }
 
+                post("/api/drive/backup-catalog") {
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    try {
+                        val res = DriveSyncManager.uploadCatalogSnapshotToDrive(db, uid)
+                        call.respondJson(res)
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error respaldando catálogo en Google Drive"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                get("/api/drive/fallback-credentials") {
+                    val uid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    val userCfg = DriveSyncManager.getConfig(db, uid)
+                    val sharedCfg = DriveSyncManager.getSharedLibraryConfig(db, uid)
+                    call.respondJson(JSONObject().apply {
+                        put("ok", true)
+                        put("enabled", userCfg.enabled || sharedCfg.enabled)
+                        put("bridge_url", userCfg.bridgeUrl.ifEmpty { sharedCfg.bridgeUrl })
+                        put("bridge_secret", userCfg.bridgeSecret.ifEmpty { sharedCfg.bridgeSecret })
+                        put("folder_id", userCfg.folderId.ifEmpty { sharedCfg.folderId })
+                        put("shared_bridge_url", sharedCfg.bridgeUrl)
+                        put("shared_bridge_secret", sharedCfg.bridgeSecret)
+                        put("catalog_folder_id", db.getSetting("drive_catalog_folder_id", "").ifEmpty { sharedCfg.folderId })
+                    })
+                }
+
                 get("/api/devices/installs") {
                     val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
                     val devices = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
@@ -700,6 +726,8 @@ class GameFinHttpServer(
                                 put("games", scanRes.optInt("total", 0))
                             })
                         }
+                        db.setSetting("drive_catalog_folder_id", rootId)
+                        Thread { runCatching { DriveSyncManager.uploadCatalogSnapshotToDrive(db, reqUid) } }.start()
                         call.respondJson(JSONObject().apply {
                             put("ok", true)
                             put("imported", imported)

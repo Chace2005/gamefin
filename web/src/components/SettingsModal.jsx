@@ -34,6 +34,7 @@ export default function SettingsModal({ onClose, onSaved }) {
   const [saving, setSaving] = useState(false);
   const [testingDrive, setTestingDrive] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
+  const [backingUpCatalog, setBackingUpCatalog] = useState(false);
   const [autoCovering, setAutoCovering] = useState(false);
   const [autoTagging, setAutoTagging] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -444,6 +445,29 @@ export default function SettingsModal({ onClose, onSaved }) {
                   className="px-4 py-2 rounded-lg bg-indigo-600/80 hover:bg-indigo-500 text-white text-sm font-semibold transition disabled:opacity-50"
                 >
                   {syncingDrive ? 'Subiendo partidas...' : '☁️ Subir partidas existentes ahora'}
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setBackingUpCatalog(true);
+                    setNotice('');
+                    setError('');
+                    try {
+                      const res = await api.backupCatalogToDrive();
+                      setNotice(
+                        `☁️ Catálogo respaldado en Google Drive (${res.games_count || 0} juegos en gamefin-catalog.json). Si la tablet se apaga, GameFin Duo podrá usar tus 5 TB en Modo Respaldo.`
+                      );
+                    } catch (err) {
+                      setError(err.message);
+                    } finally {
+                      setBackingUpCatalog(false);
+                    }
+                  }}
+                  disabled={backingUpCatalog}
+                  className="px-4 py-2 rounded-lg bg-cyan-600/80 hover:bg-cyan-500 text-white text-sm font-semibold transition disabled:opacity-50"
+                  title="Guarda gamefin-catalog.json en Google Drive para poder seguir jugando y descargando de tus 5 TB si la tablet está apagada"
+                >
+                  {backingUpCatalog ? 'Respaldando catálogo...' : '🛡️ Respaldar catálogo (Modo Respaldo)'}
                 </button>
               </div>
             </form>

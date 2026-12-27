@@ -854,12 +854,56 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
   formData.append('file', new Blob([fileBuffer]), fileName);
 
   console.log(`☁ Subiendo partida guardada (${formatBytes(fileBuffer.length)}) a ${SERVER}...`);
-  const res = await fetch(`${SERVER}/api/games/${gameId}/saves`, {
-    method: 'POST',
-    body: formData,
-  });
+  let res;
+  try {
+    res = await fetch(`${SERVER}/api/games/${gameId}/saves`, {
+      method: 'POST',
+      body: formData,
+      signal: AbortSignal.timeout(25000),
+    });
+  } catch (netErr) {
+    // Tablet offline -> Fallback directly to Google Drive Apps Script bridge if configured
+    const fb = loadDriveFallbackConfig();
+    const cachedGame = loadCachedGame(gameId);
+    if (fb && fb.bridgeUrl) {
+      console.log('☁️ Tablet sin conexión — subiendo partida directo a tu Google Drive (Modo Respaldo)...');
+      try {
+        const upRes = await fetch(fb.bridgeUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'upload',
+            secret: fb.bridgeSecret || '',
+            folderId: fb.folderId || '',
+            gameTitle: cachedGame?.title || `Game_${gameId}`,
+            slotName,
+            fileName,
+            sha256: '',
+            contentBase64: fileBuffer.toString('base64'),
+          }),
+          signal: AbortSignal.timeout(60000),
+        });
+        const upData = await upRes.json().catch(() => ({}));
+        if (cleanupTemp) fs.unlinkSync(uploadPath);
+        if (!upRes.ok || upData.error) {
+          throw new Error(upData.error || `Drive Bridge HTTP ${upRes.status}`);
+        }
+        console.log('✓ Partida guardada directo en Google Drive (Modo Respaldo).');
+        try {
+          const fp = fingerprintLocalSave(resolvedSource);
+          recordSyncedSave(gameId, { saveId: `drive_${upData.fileId || Date.now()}`, localHash: fp.hash });
+        } catch {}
+        return { id: upData.fileId || 0, drive_synced: true, fallback: true };
+      } catch (fbErr) {
+        if (cleanupTemp && fs.existsSync(uploadPath)) fs.unlinkSync(uploadPath);
+        throw new Error(`Tablet sin conexión y respaldo Drive falló: ${fbErr.message}`);
+      }
+    }
+    if (cleanupTemp && fs.existsSync(uploadPath)) fs.unlinkSync(uploadPath);
+    throw netErr;
+  }
   const data = await res.json().catch(() => ({}));
-  if (cleanupTemp) fs.unlinkSync(uploadPath);
+  if (cleanupTemp && fs.existsSync(uploadPath)) fs.unlinkSync(uploadPath);
 
   if (!res.ok) {
     throw new Error(data.error || `Error HTTP ${res.status}`);
@@ -1385,6 +1429,43 @@ function runIsoInstallPipeline(gameId, gameDestDir) {
   return { handled: true, detectedExe, resolvedGameDir };
 }
 
+function loadDriveFallbackConfig() {
+  try {
+    const cfgPath = path.join(os.homedir(), '.gamefin', 'launcher-config.json');
+    if (!fs.existsSync(cfgPath)) return null;
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+    return cfg?.driveFallback || null;
+  } catch {
+    return null;
+  }
+}
+
+function loadCachedGame(gameId) {
+  try {
+    const cachePath = path.join(os.homedir(), '.gamefin', 'catalog-cache.json');
+    if (!fs.existsSync(cachePath)) return null;
+    const cache = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    return (cache?.games || []).find((g) => String(g.id) === String(gameId)) || null;
+  } catch {
+    return null;
+  }
+}
+
+async function getDriveFallbackToken(fb) {
+  const bridgeUrl = fb?.sharedBridgeUrl || fb?.bridgeUrl || '';
+  const bridgeSecret = fb?.sharedBridgeSecret || fb?.bridgeSecret || '';
+  if (!bridgeUrl) throw new Error('No hay puente Google Drive de respaldo configurado.');
+  const u = new URL(bridgeUrl);
+  u.searchParams.set('action', 'token');
+  if (bridgeSecret) u.searchParams.set('secret', bridgeSecret);
+  const res = await fetch(u, { signal: AbortSignal.timeout(15000) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok || !data.accessToken) {
+    throw new Error(data.error || `No se pudo obtener token de Google Drive (HTTP ${res.status})`);
+  }
+  return data.accessToken;
+}
+
 async function cmdInstall() {
   const gameId = getPositionalArg(1);
   if (!gameId) {
@@ -1396,9 +1477,23 @@ async function cmdInstall() {
   const noLaunch = hasFlag('no-launch');
   fs.mkdirSync(destBase, { recursive: true });
 
-  const { game, files } = await fetchJson(`/api/games/${gameId}`);
+  let game = null;
+  let files = [];
+  let offlineFallback = false;
+  try {
+    const res = await fetchJson(`/api/games/${gameId}`);
+    game = res.game;
+    files = res.files || [];
+  } catch (err) {
+    const cached = loadCachedGame(gameId);
+    if (!cached) throw err;
+    game = cached;
+    files = [];
+    offlineFallback = true;
+    console.log('☁️ Tablet sin conexión — usando Modo Respaldo (Google Drive)...');
+  }
   console.log(
-    `\n🎮 Preparando: ${game.title} [${game.game_type.toUpperCase()} • ${formatBytes(game.size_bytes)}]`
+    `\n🎮 Preparando: ${game.title} [${String(game.game_type || 'portable').toUpperCase()} • ${formatBytes(game.size_bytes)}]`
   );
 
   const safeFolder = game.title.replace(/[^a-zA-Z0-9._-\s]/g, '_').trim() || `game_${game.id}`;
@@ -1415,13 +1510,47 @@ async function cmdInstall() {
 
   if (isDriveGame) {
     console.log('☁️ Juego alojado en Google Drive — preparando descarga directa...');
-    const driveInfo = await fetchJson(`/api/games/${gameId}/drive-download-info`);
+    let driveInfo = null;
+    if (!offlineFallback) {
+      try {
+        driveInfo = await fetchJson(`/api/games/${gameId}/drive-download-info`);
+      } catch {
+        offlineFallback = true;
+      }
+    }
+    if (!driveInfo) {
+      const fb = loadDriveFallbackConfig();
+      const token = await getDriveFallbackToken(fb);
+      let fileId = String(game.abs_path || '').replace(/^gdrive:\/\//i, '').trim();
+      let fileName = game.rel_path || `${safeFolder}.zip`;
+      if (isDir) {
+        const q = encodeURIComponent(`'${fileId}' in parents and trashed = false`);
+        const lRes = await fetch(
+          `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,size,mimeType)&pageSize=20&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+          { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) }
+        );
+        const lData = lRes.ok ? await lRes.json().catch(() => ({})) : {};
+        const firstFile = (lData.files || []).find((f) => f.mimeType !== 'application/vnd.google-apps.folder');
+        if (!firstFile) throw new Error('No se encontraron archivos descargables en la carpeta de Google Drive.');
+        fileId = firstFile.id;
+        fileName = firstFile.name || fileName;
+      }
+      driveInfo = {
+        drive_file_id: fileId,
+        file_name: fileName,
+        access_token: token,
+        download_url: `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media&acknowledgeAbuse=true`,
+      };
+    }
     downloadFileName = driveInfo.file_name || game.rel_path || `${safeFolder}.zip`;
     downloadPath = path.join(gameDestDir, downloadFileName);
     await downloadWithResume(driveInfo.download_url, downloadPath, {
       Authorization: `Bearer ${driveInfo.access_token}`,
     });
   } else {
+    if (offlineFallback) {
+      throw new Error('Este juego está en el disco USB de la tablet (actualmente apagada). Solo los juegos en ☁️ Google Drive se pueden descargar en Modo Respaldo.');
+    }
     await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
   }
 

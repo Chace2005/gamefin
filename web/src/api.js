@@ -45,6 +45,7 @@ export const api = {
     }),
   testDrive: () => request('/api/drive/test', { method: 'POST' }),
   syncAllDrive: () => request('/api/drive/sync-all', { method: 'POST' }),
+  backupCatalogToDrive: () => request('/api/drive/backup-catalog', { method: 'POST' }),
 
   // Users & Profiles
   getUsers: () => request('/api/users'),

@@ -179,6 +179,37 @@ app.post('/api/drive/sync-all', async (req, reply) => {
   return { ok: true, synced, skipped, errors };
 });
 
+app.post('/api/drive/backup-catalog', async (req, reply) => {
+  try {
+    const userId = getActiveUserId(req);
+    const { uploadCatalogSnapshotToDrive } = await import('./driveSync.js');
+    return await uploadCatalogSnapshotToDrive(getDb(), userId);
+  } catch (err) {
+    return reply.code(400).send({ error: err.message });
+  }
+});
+
+app.get('/api/drive/fallback-credentials', async (req) => {
+  const userId = getActiveUserId(req);
+  const db = getDb();
+  const { getDriveConfig: getCfg, getSharedDriveConfig } = await import('./driveSync.js');
+  const userCfg = getCfg(userId);
+  const sharedCfg = getSharedDriveConfig(db, userId);
+  const catFolder =
+    (db.prepare("SELECT value FROM settings WHERE key = 'drive_catalog_folder_id'").get()?.value || '').trim() ||
+    sharedCfg.folderId;
+  return {
+    ok: true,
+    enabled: Boolean(userCfg.enabled || sharedCfg.enabled),
+    bridge_url: userCfg.bridgeUrl || sharedCfg.bridgeUrl,
+    bridge_secret: userCfg.bridgeSecret || sharedCfg.bridgeSecret,
+    folder_id: userCfg.folderId || sharedCfg.folderId,
+    shared_bridge_url: sharedCfg.bridgeUrl,
+    shared_bridge_secret: sharedCfg.bridgeSecret,
+    catalog_folder_id: catFolder,
+  };
+});
+
 app.get('/api/devices/installs', async () => {
   try {
     const raw = getSetting('device_installs_json', '{}');

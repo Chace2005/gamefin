@@ -451,4 +451,89 @@ object DriveSyncManager {
         }
         return currentId
     }
+
+    /**
+     * Uploads or updates a lightweight gamefin-catalog.json snapshot in Google Drive
+     * so GameFin Duo can keep browsing/downloading 5TB Drive games & syncing saves even if the tablet is offline.
+     */
+    fun uploadCatalogSnapshotToDrive(db: GameFinDb, userId: Long? = null): JSONObject {
+        val cfg = getSharedLibraryConfig(db, userId)
+        val token = getFreshAccessToken(db, userId)
+        val catalogFolderId = db.getSetting("drive_catalog_folder_id", "").trim().ifEmpty { cfg.folderId }
+
+        val games = db.listGames(null, null, null, null, false, "title", userId)
+        val libs = db.listLibraries()
+        val snapshot = JSONObject().apply {
+            put("version", 1)
+            put("updated_at", java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", java.util.Locale.US).apply {
+                timeZone = java.util.TimeZone.getTimeZone("UTC")
+            }.format(java.util.Date()))
+            put("server_name", db.getSetting("server_name", "GameFin"))
+            put("libraries", libs)
+            put("games", games)
+        }
+        val payloadBytes = snapshot.toString().toByteArray(Charsets.UTF_8)
+
+        // Find existing gamefin-catalog.json so we update in-place without duplicates
+        val parentClause = if (catalogFolderId.isNotEmpty()) "'$catalogFolderId' in parents and " else ""
+        val q = URLEncoder.encode("${parentClause}name = 'gamefin-catalog.json' and trashed = false", "UTF-8")
+        val searchUrl = "https://www.googleapis.com/drive/v3/files?q=$q&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true"
+        val (sCode, sRaw) = requestWithRedirects(searchUrl, "GET", headers = mapOf("Authorization" to "Bearer $token"))
+        var existingFileId = ""
+        if (sCode in 200..299) {
+            val arr = JSONObject(sRaw.ifBlank { "{}" }).optJSONArray("files")
+            if (arr != null && arr.length() > 0) {
+                existingFileId = arr.getJSONObject(0).optString("id", "")
+            }
+        }
+
+        val fileId: String = if (existingFileId.isNotEmpty()) {
+            val conn = URL("https://www.googleapis.com/upload/drive/v3/files/${URLEncoder.encode(existingFileId, "UTF-8")}?uploadType=media&fields=id")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "PATCH"
+            conn.doOutput = true
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+            conn.outputStream.use { it.write(payloadBytes) }
+            val c = conn.responseCode
+            val r = (if (c in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+            conn.disconnect()
+            if (c !in 200..299) throw IllegalStateException("Error actualizando gamefin-catalog.json en Drive (HTTP $c)")
+            JSONObject(r).optString("id", existingFileId)
+        } else {
+            val boundary = "gf_cat_${System.currentTimeMillis()}"
+            val meta = JSONObject().apply {
+                put("name", "gamefin-catalog.json")
+                if (catalogFolderId.isNotEmpty()) put("parents", org.json.JSONArray().put(catalogFolderId))
+            }.toString()
+            val conn = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id")
+                .openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.connectTimeout = 15000
+            conn.readTimeout = 30000
+            conn.setRequestProperty("Authorization", "Bearer $token")
+            conn.setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
+            conn.outputStream.use { out ->
+                out.write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n".toByteArray())
+                out.write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n".toByteArray())
+                out.write(payloadBytes)
+                out.write("\r\n--$boundary--".toByteArray())
+            }
+            val c = conn.responseCode
+            val r = (if (c in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
+            conn.disconnect()
+            if (c !in 200..299) throw IllegalStateException("Error creando gamefin-catalog.json en Drive (HTTP $c)")
+            JSONObject(r).optString("id", "")
+        }
+
+        return JSONObject().apply {
+            put("ok", true)
+            put("file_id", fileId)
+            put("games_count", games.length())
+            put("updated_at", snapshot.optString("updated_at"))
+        }
+    }
 }

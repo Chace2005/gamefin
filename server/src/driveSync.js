@@ -359,3 +359,87 @@ export async function ensureDriveSubfolderPath(token, rootFolderId, subfolderPat
   }
   return currentId;
 }
+
+export async function uploadCatalogSnapshotToDrive(db, userId = null) {
+  const cfg = getSharedDriveConfig(db, userId);
+  const token = await getFreshDriveAccessToken(db, userId);
+  const catalogFolderId =
+    (db.prepare("SELECT value FROM settings WHERE key = 'drive_catalog_folder_id'").get()?.value || '').trim() ||
+    cfg.folderId;
+
+  const libraries = db.prepare('SELECT * FROM libraries ORDER BY name ASC').all();
+  const games = db
+    .prepare(
+      `SELECT g.*, l.name AS library_name
+       FROM games g JOIN libraries l ON l.id = g.library_id
+       WHERE g.is_missing = 0
+       ORDER BY g.title COLLATE NOCASE ASC`
+    )
+    .all()
+    .map((g) => ({
+      ...g,
+      favorite: Boolean(g.favorite),
+      is_missing: Boolean(g.is_missing),
+      is_hidden: Boolean(g.is_hidden),
+      effective_cover_url: g.cover_url || '',
+    }));
+  const serverName =
+    db.prepare("SELECT value FROM settings WHERE key = 'server_name'").get()?.value || 'GameFin';
+  const updatedAt = new Date().toISOString();
+  const payload = JSON.stringify({
+    version: 1,
+    updated_at: updatedAt,
+    server_name: serverName,
+    libraries,
+    games,
+  });
+
+  const parentClause = catalogFolderId ? `'${catalogFolderId}' in parents and ` : '';
+  const q = encodeURIComponent(`${parentClause}name = 'gamefin-catalog.json' and trashed = false`);
+  const sRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=1&supportsAllDrives=true&includeItemsFromAllDrives=true`,
+    { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15000) }
+  );
+  const sData = sRes.ok ? await sRes.json().catch(() => ({})) : {};
+  const existingId = sData.files?.[0]?.id || '';
+
+  let fileId = existingId;
+  if (existingId) {
+    const pRes = await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingId)}?uploadType=media&fields=id`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json; charset=UTF-8',
+        },
+        body: payload,
+        signal: AbortSignal.timeout(30000),
+      }
+    );
+    if (!pRes.ok) throw new Error(`Error actualizando gamefin-catalog.json en Drive (HTTP ${pRes.status})`);
+  } else {
+    const boundary = `gf_cat_${Date.now()}`;
+    const meta = JSON.stringify({
+      name: 'gamefin-catalog.json',
+      ...(catalogFolderId ? { parents: [catalogFolderId] } : {}),
+    });
+    const body =
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n` +
+      `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${payload}\r\n--${boundary}--`;
+    const cRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body,
+      signal: AbortSignal.timeout(30000),
+    });
+    const cData = await cRes.json().catch(() => ({}));
+    if (!cRes.ok || !cData.id) throw new Error(`Error creando gamefin-catalog.json en Drive (HTTP ${cRes.status})`);
+    fileId = cData.id;
+  }
+
+  return { ok: true, file_id: fileId, games_count: games.length, updated_at: updatedAt };
+}
