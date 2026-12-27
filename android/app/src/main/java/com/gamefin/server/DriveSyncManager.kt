@@ -211,4 +211,199 @@ object DriveSyncManager {
 
         return null
     }
+
+    data class DriveItem(
+        val id: String,
+        val name: String,
+        val size: Long,
+        val mimeType: String,
+        val isFolder: Boolean
+    )
+
+    data class DriveFolderListing(
+        val folderId: String,
+        val folderName: String,
+        val folders: List<DriveItem>,
+        val files: List<DriveItem>
+    )
+
+    @Volatile private var cachedToken: String = ""
+    @Volatile private var cachedTokenKey: String = ""
+    @Volatile private var cachedTokenExpiresAt: Long = 0L
+
+    fun extractFolderId(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        val withoutScheme = if (trimmed.startsWith("gdrive://", ignoreCase = true)) {
+            trimmed.substring("gdrive://".length).trim().trim('/')
+        } else trimmed
+        val folderMatch = Regex("drive\\.google\\.com/(?:drive/(?:u/\\d+/)?folders|open\\?id=)([a-zA-Z0-9_-]{10,})").find(withoutScheme)
+        if (folderMatch != null) return folderMatch.groupValues[1]
+        val foldersSlash = Regex("/folders/([a-zA-Z0-9_-]{10,})").find(withoutScheme)
+        if (foldersSlash != null) return foldersSlash.groupValues[1]
+        return withoutScheme.substringBefore('?').substringBefore('/').trim()
+    }
+
+    fun inferPlatformFromFolderName(name: String): String {
+        val low = name.lowercase()
+        return when {
+            low.contains("switch") || low.contains("nsw") -> "Nintendo Switch"
+            low.contains("xbox 360") || low.contains("x360") || low.contains("xbox360") -> "Xbox 360"
+            low.contains("xbox") -> "Xbox"
+            low.contains("ps5") -> "PS5"
+            low.contains("ps4") -> "PS4"
+            low.contains("ps3") -> "PS3"
+            low.contains("ps2") -> "PS2"
+            low.contains("ps1") || low.contains("psx") -> "PS1"
+            low.contains("psp") -> "PSP"
+            low.contains("vita") -> "PS Vita"
+            low.contains("wii u") || low.contains("wiiu") -> "Wii U"
+            low.contains("wii") -> "Wii"
+            low.contains("gamecube") || low.contains("gcn") -> "GameCube"
+            low.contains("3ds") -> "Nintendo 3DS"
+            low.contains("nds") || low.contains("nintendo ds") -> "Nintendo DS"
+            low.contains("gba") -> "Game Boy Advance"
+            low.contains("n64") -> "Nintendo 64"
+            low.contains("snes") -> "SNES"
+            low.contains("pc") || low.contains("windows") || low.contains("steam") -> "PC"
+            else -> ""
+        }
+    }
+
+    /**
+     * Resolves the Admin's (or global) Drive config for shared Google Drive game libraries.
+     */
+    fun getSharedLibraryConfig(db: GameFinDb, preferredUserId: Long? = null): DriveConfig {
+        if (preferredUserId != null) {
+            val c = getConfig(db, preferredUserId)
+            if (c.bridgeUrl.isNotEmpty() || c.oauthToken.isNotEmpty()) return c
+        }
+        val users = db.listUsers()
+        for (i in 0 until users.length()) {
+            val u = users.getJSONObject(i)
+            if (u.optBoolean("is_admin", false) || u.optInt("is_admin", 0) == 1) {
+                val c = getConfig(db, u.optLong("id"))
+                if (c.bridgeUrl.isNotEmpty() || c.oauthToken.isNotEmpty()) return c
+            }
+        }
+        return getConfig(db, null)
+    }
+
+    fun getFreshAccessToken(db: GameFinDb, userId: Long? = null, forceRefresh: Boolean = false): String {
+        val cfg = getSharedLibraryConfig(db, userId)
+        val now = System.currentTimeMillis()
+        val cacheKey = "${cfg.bridgeUrl}|${cfg.oauthToken}"
+        if (!forceRefresh && cachedToken.isNotEmpty() && cachedTokenKey == cacheKey && now < cachedTokenExpiresAt) {
+            return cachedToken
+        }
+
+        if (cfg.bridgeUrl.isNotEmpty()) {
+            val sep = if (cfg.bridgeUrl.contains("?")) "&" else "?"
+            val url = "${cfg.bridgeUrl}${sep}action=token" +
+                if (cfg.bridgeSecret.isNotEmpty()) "&secret=${URLEncoder.encode(cfg.bridgeSecret, "UTF-8")}" else ""
+            val (code, raw) = requestWithRedirects(url, "GET")
+            if (raw.trimStart().startsWith("<")) {
+                throw IllegalStateException("Apps Script devolvió HTML (HTTP $code). Verificá permisos 'Cualquier persona'.")
+            }
+            val json = try { JSONObject(raw.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            val tok = json.optString("accessToken", "").trim()
+            if (code in 200..299 && tok.isNotEmpty()) {
+                cachedToken = tok
+                cachedTokenKey = cacheKey
+                val ttlSec = json.optLong("expiresIn", 2700L).coerceIn(300L, 3300L)
+                cachedTokenExpiresAt = now + ttlSec * 1000L
+                return tok
+            }
+            if (cfg.oauthToken.isEmpty()) {
+                throw IllegalStateException(
+                    "Actualizá tu Google Apps Script con docs/google-drive-bridge.gs (v2) e implementá una Nueva versión para habilitar descargas/subidas de juegos grandes en Google Drive."
+                )
+            }
+        }
+
+        if (cfg.oauthToken.isNotEmpty()) {
+            return cfg.oauthToken
+        }
+        throw IllegalStateException("Google Drive no está configurado. Configuralo primero en Ajustes -> Google Drive.")
+    }
+
+    fun listDriveFolder(db: GameFinDb, rawFolderId: String, userId: Long? = null): DriveFolderListing {
+        val folderId = extractFolderId(rawFolderId)
+        if (folderId.isEmpty()) throw IllegalArgumentException("ID de carpeta de Google Drive inválido.")
+        val cfg = getSharedLibraryConfig(db, userId)
+
+        // Prefer Drive API v3 via fresh OAuth token (fast, paginated, returns exact sizes)
+        val token = try { getFreshAccessToken(db, userId) } catch (_: Exception) { "" }
+        if (token.isNotEmpty()) {
+            val folders = mutableListOf<DriveItem>()
+            val files = mutableListOf<DriveItem>()
+            var pageToken: String? = null
+            var pages = 0
+            while (pages < 10) {
+                pages++
+                val q = URLEncoder.encode("'$folderId' in parents and trashed = false", "UTF-8")
+                val fields = URLEncoder.encode("nextPageToken,files(id,name,mimeType,size)", "UTF-8")
+                val pt = if (!pageToken.isNullOrBlank()) "&pageToken=${URLEncoder.encode(pageToken, "UTF-8")}" else ""
+                val url = "https://www.googleapis.com/drive/v3/files?q=$q&fields=$fields&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true$pt"
+                val (code, raw) = requestWithRedirects(url, "GET", headers = mapOf("Authorization" to "Bearer $token"))
+                if (code !in 200..299) {
+                    if (code == 401) {
+                        cachedToken = ""
+                        cachedTokenExpiresAt = 0L
+                    }
+                    break
+                }
+                val json = JSONObject(raw.ifBlank { "{}" })
+                val arr = json.optJSONArray("files") ?: org.json.JSONArray()
+                for (i in 0 until arr.length()) {
+                    val f = arr.getJSONObject(i)
+                    val mime = f.optString("mimeType", "")
+                    val isDir = mime == "application/vnd.google-apps.folder"
+                    val item = DriveItem(
+                        id = f.optString("id", ""),
+                        name = f.optString("name", ""),
+                        size = f.optString("size", "0").toLongOrNull() ?: 0L,
+                        mimeType = mime,
+                        isFolder = isDir
+                    )
+                    if (item.id.isNotEmpty() && item.name.isNotEmpty()) {
+                        if (isDir) folders.add(item) else files.add(item)
+                    }
+                }
+                pageToken = json.optString("nextPageToken", "").ifBlank { null }
+                if (pageToken == null) {
+                    return DriveFolderListing(folderId, folderId, folders, files)
+                }
+            }
+        }
+
+        // Fallback: Apps Script bridge action=list
+        if (cfg.bridgeUrl.isNotEmpty()) {
+            val sep = if (cfg.bridgeUrl.contains("?")) "&" else "?"
+            val url = "${cfg.bridgeUrl}${sep}action=list&folderId=${URLEncoder.encode(folderId, "UTF-8")}" +
+                if (cfg.bridgeSecret.isNotEmpty()) "&secret=${URLEncoder.encode(cfg.bridgeSecret, "UTF-8")}" else ""
+            val (code, raw) = requestWithRedirects(url, "GET")
+            val json = try { JSONObject(raw.ifBlank { "{}" }) } catch (_: Exception) { JSONObject() }
+            if (code !in 200..299 || json.has("error") || !json.has("files")) {
+                throw IllegalStateException(
+                    json.optString("error", "Actualizá tu Apps Script con docs/google-drive-bridge.gs (v2) para listar carpetas de Google Drive.")
+                )
+            }
+            val folders = mutableListOf<DriveItem>()
+            val fArr = json.optJSONArray("folders") ?: org.json.JSONArray()
+            for (i in 0 until fArr.length()) {
+                val o = fArr.getJSONObject(i)
+                folders.add(DriveItem(o.optString("id"), o.optString("name"), 0L, "application/vnd.google-apps.folder", true))
+            }
+            val files = mutableListOf<DriveItem>()
+            val flArr = json.optJSONArray("files") ?: org.json.JSONArray()
+            for (i in 0 until flArr.length()) {
+                val o = flArr.getJSONObject(i)
+                files.add(DriveItem(o.optString("id"), o.optString("name"), o.optLong("size", 0L), o.optString("mimeType", ""), false))
+            }
+            return DriveFolderListing(folderId, json.optString("folderName", folderId), folders, files)
+        }
+
+        throw IllegalStateException("No se pudo listar la carpeta de Google Drive. Configurá Google Drive en Ajustes.")
+    }
 }

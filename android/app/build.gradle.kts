@@ -11,8 +11,8 @@ android {
         applicationId = "com.gamefin.server"
         minSdk = 26
         targetSdk = 34
-        versionCode = 46
-        versionName = "0.13.2"
+        versionCode = 47
+        versionName = "0.14.0"
     }
 
     signingConfigs {

@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getDb } from './db.js';
+import { listDriveFolder } from './driveSync.js';
 import {
   ARCHIVE_EXTS,
   IMAGE_EXTS,
@@ -107,6 +108,9 @@ export function scanLibrary(libraryId) {
   }
   if (library.kind === 'external' || library.path === '__external__') {
     return { libraryId: library.id, libraryName: library.name, added: 0, updated: 0, missing: 0, total: 0 };
+  }
+  if (library.kind === 'gdrive' || String(library.path || '').startsWith('gdrive://')) {
+    return scanDriveLibrary(library.id);
   }
 
   if (!fs.existsSync(library.path)) {
@@ -252,14 +256,125 @@ export function scanLibrary(libraryId) {
   };
 }
 
-export function scanAllLibraries() {
+export async function scanDriveLibrary(libraryId) {
+  const db = getDb();
+  const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(libraryId);
+  if (!library) throw new Error(`Library ${libraryId} not found`);
+
+  const listing = await listDriveFolder(db, library.path, null);
+  const seenPaths = new Set();
+  let added = 0;
+  let updated = 0;
+
+  const selectExisting = db.prepare('SELECT id FROM games WHERE abs_path = ?');
+  const insertGame = db.prepare(`
+    INSERT INTO games (
+      library_id, title, rel_path, abs_path, entry_type, game_type,
+      platform, size_bytes, local_cover_path, is_missing, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', 0, datetime('now'))
+  `);
+  const updateGame = db.prepare(`
+    UPDATE games
+    SET size_bytes = ?, game_type = ?, is_missing = 0, updated_at = datetime('now')
+    WHERE id = ?
+  `);
+  const deleteGameFiles = db.prepare('DELETE FROM game_files WHERE game_id = ?');
+  const insertGameFile = db.prepare(`
+    INSERT INTO game_files (game_id, rel_path, abs_path, file_name, ext, role, size_bytes)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const candidates = [];
+  for (const fl of listing.files || []) {
+    if (!fl.name || fl.name.startsWith('.')) continue;
+    const ext = path.extname(fl.name).toLowerCase();
+    if (!isRecognizedSingleFile(ext)) continue;
+    const role = classifyFileRole(fl.name, fl.name, ext, library.kind);
+    const uri = `gdrive://${fl.id}`;
+    candidates.push({
+      name: fl.name,
+      absPath: uri,
+      entryType: 'file',
+      totalSize: Number(fl.size || 0),
+      files: [{ rel_path: fl.name, abs_path: uri, file_name: fl.name, ext, role, size_bytes: Number(fl.size || 0) }],
+    });
+  }
+  for (const sub of listing.folders || []) {
+    if (!sub.name || sub.name.startsWith('.')) continue;
+    let subListing = null;
+    try {
+      subListing = await listDriveFolder(db, sub.id, null);
+    } catch {}
+    if (!subListing) continue;
+    const files = [];
+    let totalSize = 0;
+    for (const fl of subListing.files || []) {
+      if (!fl.name || fl.name.startsWith('.')) continue;
+      const ext = path.extname(fl.name).toLowerCase();
+      const role = classifyFileRole(`${sub.name}/${fl.name}`, fl.name, ext, library.kind);
+      const sz = Number(fl.size || 0);
+      totalSize += sz;
+      files.push({ rel_path: fl.name, abs_path: `gdrive://${fl.id}`, file_name: fl.name, ext, role, size_bytes: sz });
+    }
+    if (files.length === 0) continue;
+    candidates.push({ name: sub.name, absPath: `gdrive://${sub.id}`, entryType: 'dir', totalSize, files });
+  }
+
+  for (const cand of candidates) {
+    seenPaths.add(cand.absPath);
+    const { gameType, platform } = inferGameTypeAndPlatform(cand.files, library.kind, library.platform_hint);
+    const existing = selectExisting.get(cand.absPath);
+    let gameId;
+    if (existing) {
+      updateGame.run(cand.totalSize, gameType, existing.id);
+      gameId = existing.id;
+      updated += 1;
+    } else {
+      const title = cleanTitle(cand.name);
+      const info = insertGame.run(
+        library.id,
+        title,
+        cand.name,
+        cand.absPath,
+        cand.entryType,
+        gameType,
+        platform,
+        cand.totalSize
+      );
+      gameId = Number(info.lastInsertRowid);
+      added += 1;
+    }
+    deleteGameFiles.run(gameId);
+    for (const f of cand.files) {
+      insertGameFile.run(gameId, f.rel_path, f.abs_path, f.file_name, f.ext, f.role, f.size_bytes);
+    }
+  }
+
+  const existingGames = db.prepare('SELECT id, abs_path FROM games WHERE library_id = ?').all(library.id);
+  let missing = 0;
+  for (const g of existingGames) {
+    if (!seenPaths.has(g.abs_path)) {
+      const saveCount = db.prepare('SELECT COUNT(*) as c FROM saves WHERE game_id = ?').get(g.id).c;
+      if (saveCount > 0) db.prepare('UPDATE games SET is_missing = 1 WHERE id = ?').run(g.id);
+      else db.prepare('DELETE FROM games WHERE id = ?').run(g.id);
+      missing += 1;
+    }
+  }
+
+  db.prepare("UPDATE libraries SET last_scanned_at = datetime('now') WHERE id = ?").run(library.id);
+  return { libraryId: library.id, libraryName: library.name, added, updated, missing, total: seenPaths.size };
+}
+
+export async function scanAllLibraries() {
   const db = getDb();
   const libraries = db.prepare('SELECT id FROM libraries').all();
-  return libraries.map((lib) => {
+  const results = [];
+  for (const lib of libraries) {
     try {
-      return scanLibrary(lib.id);
+      results.push(await scanLibrary(lib.id));
     } catch (err) {
-      return { libraryId: lib.id, error: err.message };
+      results.push({ libraryId: lib.id, error: err.message });
     }
-  });
+  }
+  return results;
 }

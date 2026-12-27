@@ -320,13 +320,16 @@ async function fetchJson(endpoint) {
   return data;
 }
 
-async function downloadWithResume(url, destPath) {
+async function downloadWithResume(url, destPath, extraHeaders = {}) {
   let existingSize = 0;
   if (fs.existsSync(destPath)) {
     existingSize = fs.statSync(destPath).size;
   }
 
-  const headers = existingSize > 0 ? { Range: `bytes=${existingSize}-` } : {};
+  const headers = {
+    ...extraHeaders,
+    ...(existingSize > 0 ? { Range: `bytes=${existingSize}-` } : {}),
+  };
   const res = await fetch(url, { headers });
 
   if (res.status === 416) {
@@ -1402,11 +1405,25 @@ async function cmdInstall() {
   const gameDestDir = path.join(destBase, safeFolder);
   fs.mkdirSync(gameDestDir, { recursive: true });
 
-  const isDir = game.entry_type === 'dir';
-  const downloadFileName = isDir ? `${safeFolder}.zip` : path.basename(game.abs_path);
-  const downloadPath = path.join(gameDestDir, downloadFileName);
+  const isDriveGame =
+    String(game.abs_path || '').startsWith('gdrive://') ||
+    (Array.isArray(files) && files.some((f) => String(f.abs_path || '').startsWith('gdrive://')));
 
-  await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
+  const isDir = game.entry_type === 'dir';
+  let downloadFileName = isDir ? `${safeFolder}.zip` : path.basename(game.abs_path);
+  let downloadPath = path.join(gameDestDir, downloadFileName);
+
+  if (isDriveGame) {
+    console.log('☁️ Juego alojado en Google Drive — preparando descarga directa...');
+    const driveInfo = await fetchJson(`/api/games/${gameId}/drive-download-info`);
+    downloadFileName = driveInfo.file_name || game.rel_path || `${safeFolder}.zip`;
+    downloadPath = path.join(gameDestDir, downloadFileName);
+    await downloadWithResume(driveInfo.download_url, downloadPath, {
+      Authorization: `Bearer ${driveInfo.access_token}`,
+    });
+  } else {
+    await downloadWithResume(`${SERVER}/api/games/${gameId}/download`, downloadPath);
+  }
 
   const ext = path.extname(downloadPath).toLowerCase();
   if (ext === '.zip' || ext === '.7z' || ext === '.rar') {

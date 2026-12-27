@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,7 +40,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.13.2';
+const LAUNCHER_VERSION = '0.14.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -3350,8 +3351,11 @@ const HTML_UI = `<!doctype html>
 
     async function pickServerLibraryId(libs) {
       if (libs.length === 1) return libs[0].id;
-      const choices = libs.map((l, i) => (i + 1) + '. ' + l.name + ' (' + l.path + ')').join('\\n');
-      const pickedIdx = prompt('Elegí el número de biblioteca destino en el servidor:\\n' + choices, '1');
+      const choices = libs.map((l, i) => {
+        const isDrv = l.kind === 'gdrive' || String(l.path || '').startsWith('gdrive://');
+        return (i + 1) + '. ' + (isDrv ? '☁️ ' : '💾 ') + l.name + ' (' + (isDrv ? 'Google Drive' : l.path) + ')';
+      }).join('\\n');
+      const pickedIdx = prompt('Elegí el número de biblioteca destino (Disco USB o Google Drive):\\n' + choices, '1');
       if (!pickedIdx) return null;
       const idxNum = Number(pickedIdx) - 1;
       return libs[idxNum] ? libs[idxNum].id : libs[0].id;
@@ -5045,6 +5049,97 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
     ...(cfg.lanPin ? { 'X-GameFin-Pin': String(cfg.lanPin) } : {}),
     ...(prof && prof.id ? { 'X-GameFin-User': String(prof.id) } : {}),
   };
+
+  // Check if target library is a Google Drive library -> direct Drive Resumable Upload API v3
+  let targetLib = null;
+  try {
+    const lRes = await fetch(`${route.url}/api/libraries`, { headers: authHeaders, signal: AbortSignal.timeout(5000) });
+    if (lRes.ok) {
+      const lData = await lRes.json();
+      const libs = Array.isArray(lData) ? lData : (lData.libraries || []);
+      targetLib = libs.find((l) => String(l.id) === String(libraryId)) || null;
+    }
+  } catch {}
+
+  if (targetLib && (targetLib.kind === 'gdrive' || String(targetLib.path || '').startsWith('gdrive://'))) {
+    task.logs.push(`☁️ Destino Google Drive: ${targetLib.name} — solicitando sesión directa...`);
+    const tokRes = await fetch(
+      `${route.url}/api/libraries/${encodeURIComponent(String(libraryId))}/drive-upload-token`,
+      { method: 'POST', headers: authHeaders, signal: AbortSignal.timeout(15000) }
+    );
+    const tokData = await tokRes.json().catch(() => ({}));
+    if (!tokRes.ok || !tokData.access_token || !tokData.folder_id) {
+      throw new Error(tokData.error || `No se pudo obtener token de Google Drive (HTTP ${tokRes.status})`);
+    }
+    const initRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${tokData.access_token}`,
+        'Content-Type': 'application/json; charset=UTF-8',
+        'X-Upload-Content-Type': 'application/zip',
+        'X-Upload-Content-Length': String(totalBytes),
+      },
+      body: JSON.stringify({ name: filename, parents: [tokData.folder_id] }),
+      signal: AbortSignal.timeout(20000),
+    });
+    const sessionUrl = initRes.headers.get('location');
+    if (!initRes.ok || !sessionUrl) {
+      const errTxt = await initRes.text().catch(() => '');
+      throw new Error(`No se pudo iniciar subida a Google Drive (HTTP ${initRes.status}): ${errTxt.slice(0, 160)}`);
+    }
+    task.logs.push(`🚀 Subiendo ${filename} (${fmtBytesNode(totalBytes)}) directo a Google Drive...`);
+    await new Promise((resolve, reject) => {
+      const u = new URL(sessionUrl);
+      const reqOut = https.request(
+        u,
+        {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Length': String(totalBytes),
+          },
+        },
+        (resIn) => {
+          let body = '';
+          resIn.on('data', (c) => { body += c.toString('utf8'); });
+          resIn.on('end', () => {
+            if (resIn.statusCode >= 200 && resIn.statusCode < 300) {
+              task.logs.push(`✓ Archivo subido a Google Drive (${resIn.statusCode}).`);
+              resolve(body);
+            } else {
+              reject(new Error(`Google Drive HTTP ${resIn.statusCode}: ${body.slice(0, 200)}`));
+            }
+          });
+        }
+      );
+      reqOut.on('error', reject);
+      let sentBytes = 0;
+      let lastLogPct = 0;
+      const rs = fs.createReadStream(resolvedZip, { highWaterMark: 1024 * 1024 });
+      rs.on('data', (chunk) => {
+        sentBytes += chunk.length;
+        const frac = totalBytes > 0 ? Math.min(1, sentBytes / totalBytes) : 0.5;
+        const pct = Math.min(99, Math.round(pctBase + frac * pctSpan));
+        task.percent = Math.max(1, pct);
+        const rawPct = Math.floor(frac * 100);
+        if (rawPct >= lastLogPct + 10) {
+          lastLogPct = rawPct;
+          task.logs.push(`☁️ Subiendo a Drive: ${rawPct}% (${fmtBytesNode(sentBytes)} / ${fmtBytesNode(totalBytes)})`);
+        }
+      });
+      rs.on('error', (err) => { reqOut.destroy(err); reject(err); });
+      rs.pipe(reqOut);
+    });
+    try {
+      task.logs.push('🔄 Escaneando biblioteca de Google Drive en GameFin...');
+      await fetch(`${route.url}/api/libraries/${encodeURIComponent(String(libraryId))}/scan`, {
+        method: 'POST',
+        headers: authHeaders,
+        signal: AbortSignal.timeout(30000),
+      });
+    } catch {}
+    return;
+  }
 
   let lastErr = null;
   for (let attempt = 1; attempt <= 3; attempt++) {

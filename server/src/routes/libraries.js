@@ -2,7 +2,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { getDb } from '../db.js';
+import { getDb, isAdminUser } from '../db.js';
+import {
+  extractDriveFolderId,
+  getFreshDriveAccessToken,
+  inferPlatformFromFolderName,
+  listDriveFolder,
+} from '../driveSync.js';
 import { scanAllLibraries, scanLibrary } from '../scanner.js';
 
 function detectFilesystemRoots() {
@@ -165,28 +171,51 @@ export default async function librariesRoutes(app) {
   });
 
   app.post('/api/libraries', async (req, reply) => {
-    const { name, path: libPath, kind = 'mixed', platform_hint = '' } = req.body || {};
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const rawUid = Number(req.headers['x-gamefin-user'] || req.query?.user_id || 0);
+    if (hasUsers && rawUid > 0 && !isAdminUser(rawUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede agregar bibliotecas.' });
+    }
+    const { name, path: libPath, kind: rawKind = 'mixed', platform_hint: rawPlat = '' } = req.body || {};
     if (!name || !libPath) {
       return reply.code(400).send({ error: 'Los campos "name" y "path" son obligatorios.' });
     }
 
-    const resolvedPath = path.resolve(libPath);
-    if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isDirectory()) {
-      return reply.code(400).send({
-        error: `La carpeta no existe o no es accesible: ${resolvedPath}`,
-      });
+    const isDrive =
+      rawKind === 'gdrive' ||
+      String(libPath).startsWith('gdrive://') ||
+      String(libPath).includes('drive.google.com/');
+
+    let resolvedPath = '';
+    let kind = rawKind;
+    let platformHint = String(rawPlat || '').trim();
+    if (isDrive) {
+      const folderId = extractDriveFolderId(libPath);
+      if (!folderId) {
+        return reply.code(400).send({ error: 'ID o enlace de carpeta de Google Drive inválido.' });
+      }
+      kind = 'gdrive';
+      if (!platformHint) platformHint = inferPlatformFromFolderName(name);
+      resolvedPath = `gdrive://${folderId}`;
+    } else {
+      resolvedPath = path.resolve(libPath);
+      if (!fs.existsSync(resolvedPath) || !fs.statSync(resolvedPath).isDirectory()) {
+        return reply.code(400).send({
+          error: `La carpeta no existe o no es accesible: ${resolvedPath}`,
+        });
+      }
     }
 
-    const db = getDb();
     try {
       const info = db
         .prepare(
           'INSERT INTO libraries (name, path, kind, platform_hint) VALUES (?, ?, ?, ?)'
         )
-        .run(name.trim(), resolvedPath, kind, platform_hint.trim());
+        .run(name.trim(), resolvedPath, kind, platformHint);
 
       const id = Number(info.lastInsertRowid);
-      const scanResult = scanLibrary(id);
+      const scanResult = await scanLibrary(id);
       const library = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
       return reply.code(201).send({ library, scanResult });
     } catch (err) {
@@ -194,6 +223,72 @@ export default async function librariesRoutes(app) {
         return reply.code(409).send({ error: 'Esa carpeta ya está registrada como biblioteca.' });
       }
       throw err;
+    }
+  });
+
+  app.post('/api/libraries/import-drive-root', async (req, reply) => {
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const rawUid = Number(req.headers['x-gamefin-user'] || req.query?.user_id || 0);
+    if (hasUsers && !isAdminUser(rawUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede importar bibliotecas de Google Drive.' });
+    }
+    const rawFolder = String(req.body?.folder || req.body?.folder_id || '').trim();
+    const rootId = extractDriveFolderId(rawFolder);
+    if (!rootId) {
+      return reply.code(400).send({ error: 'Pegá el enlace o ID de tu carpeta raíz (ej. 0Games) en Google Drive.' });
+    }
+    try {
+      const listing = await listDriveFolder(db, rootId, rawUid || null);
+      const existingByPath = new Map(
+        db.prepare('SELECT id, path FROM libraries').all().map((l) => [l.path, l.id])
+      );
+      const imported = [];
+      let totalGames = 0;
+      for (const sub of listing.folders || []) {
+        const low = String(sub.name || '').toLowerCase().trim();
+        if (low === 'savegame' || low === 'savegames' || low === '0savegames' || low.startsWith('.')) continue;
+        const gPath = `gdrive://${sub.id}`;
+        const plat = inferPlatformFromFolderName(sub.name);
+        let libId = existingByPath.get(gPath);
+        if (!libId) {
+          const info = db
+            .prepare('INSERT INTO libraries (name, path, kind, platform_hint) VALUES (?, ?, ?, ?)')
+            .run(sub.name, gPath, 'gdrive', plat);
+          libId = Number(info.lastInsertRowid);
+        }
+        let scanRes = { total: 0 };
+        try {
+          scanRes = await scanLibrary(libId);
+        } catch {}
+        totalGames += Number(scanRes.total || 0);
+        imported.push({ id: libId, name: sub.name, path: gPath, platform_hint: plat, games: Number(scanRes.total || 0) });
+      }
+      return { ok: true, imported, count: imported.length, total_games: totalGames };
+    } catch (err) {
+      return reply.code(400).send({ error: err.message });
+    }
+  });
+
+  app.post('/api/libraries/:id/drive-upload-token', async (req, reply) => {
+    const db = getDb();
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    const rawUid = Number(req.headers['x-gamefin-user'] || req.query?.user_id || 0);
+    if (hasUsers && !isAdminUser(rawUid)) {
+      return reply.code(403).send({ error: 'Solo el administrador puede subir juegos a Google Drive.' });
+    }
+    const id = Number(req.params.id);
+    const lib = db.prepare('SELECT * FROM libraries WHERE id = ?').get(id);
+    if (!lib) return reply.code(404).send({ error: 'Biblioteca no encontrada.' });
+    if (lib.kind !== 'gdrive' && !String(lib.path || '').startsWith('gdrive://')) {
+      return reply.code(400).send({ error: 'Esta biblioteca no es de Google Drive.' });
+    }
+    try {
+      const folderId = extractDriveFolderId(lib.path);
+      const token = await getFreshDriveAccessToken(db, rawUid || null);
+      return { ok: true, library_id: id, library_name: lib.name, folder_id: folderId, access_token: token };
+    } catch (err) {
+      return reply.code(502).send({ error: err.message });
     }
   });
 
@@ -301,7 +396,7 @@ export default async function librariesRoutes(app) {
   app.post('/api/libraries/:id/scan', async (req, reply) => {
     const id = Number(req.params.id);
     try {
-      const result = scanLibrary(id);
+      const result = await scanLibrary(id);
       return { result };
     } catch (err) {
       return reply.code(400).send({ error: err.message });
@@ -309,7 +404,7 @@ export default async function librariesRoutes(app) {
   });
 
   app.post('/api/libraries/scan-all', async () => {
-    const results = scanAllLibraries();
+    const results = await scanAllLibraries();
     return { results };
   });
 

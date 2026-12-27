@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { COVERS_DIR } from '../config.js';
 import { getDb } from '../db.js';
+import { extractDriveFolderId, getFreshDriveAccessToken } from '../driveSync.js';
 import { searchRawgMetadata, searchSteamGridDbMetadata, searchSteamMetadata } from '../metadata.js';
 import { detectSavePathsForGame } from '../savePaths.js';
 import { sanitizeFileName } from '../utils/files.js';
@@ -146,6 +147,49 @@ export default async function gamesRoutes(app) {
       return reply.code(404).send({ error: 'Juego no encontrado.' });
     }
     return { suggestions: detectSavePathsForGame(game) };
+  });
+
+  app.get('/api/games/:id/drive-download-info', async (req, reply) => {
+    const id = Number(req.params.id);
+    const db = getDb();
+    const game = db.prepare('SELECT * FROM games WHERE id = ?').get(id);
+    if (!game) return reply.code(404).send({ error: 'Juego no encontrado.' });
+    const files = db.prepare('SELECT * FROM game_files WHERE game_id = ? ORDER BY id ASC').all(id);
+    let targetUri = '';
+    let targetName = game.rel_path || '';
+    let targetSize = Number(game.size_bytes || 0);
+    if (game.entry_type === 'file' && String(game.abs_path || '').startsWith('gdrive://')) {
+      targetUri = game.abs_path;
+      if (files[0]) {
+        targetName = files[0].file_name || targetName;
+        targetSize = Number(files[0].size_bytes || targetSize);
+      }
+    } else {
+      const f = files.find((x) => String(x.abs_path || '').startsWith('gdrive://'));
+      if (f) {
+        targetUri = f.abs_path;
+        targetName = f.file_name || targetName;
+        targetSize = Number(f.size_bytes || targetSize);
+      }
+    }
+    if (!targetUri) {
+      return reply.code(400).send({ error: 'Este juego no está alojado en Google Drive.' });
+    }
+    try {
+      const driveFileId = extractDriveFolderId(targetUri);
+      const token = await getFreshDriveAccessToken(db, null);
+      const downloadUrl = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(driveFileId)}?alt=media&acknowledgeAbuse=true`;
+      return {
+        ok: true,
+        drive_file_id: driveFileId,
+        file_name: targetName || `${sanitizeFileName(game.title || 'game')}.zip`,
+        size_bytes: targetSize,
+        access_token: token,
+        download_url: downloadUrl,
+      };
+    } catch (err) {
+      return reply.code(502).send({ error: err.message });
+    }
   });
 
   // Add a game that is NOT stored on the server disk (for catalog + Cloud Saves sync)

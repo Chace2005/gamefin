@@ -209,7 +209,8 @@ object LibraryScanner {
 
         val kind = lib.optString("kind", "mixed")
         val platformHint = lib.optString("platform_hint", "")
-        val isSaf = StorageHelper.isContentUri(rawLibPath)
+        val isDrive = kind == "gdrive" || rawLibPath.startsWith("gdrive://", ignoreCase = true)
+        val isSaf = !isDrive && StorageHelper.isContentUri(rawLibPath)
 
         data class TopCandidate(
             val name: String,
@@ -221,7 +222,35 @@ object LibraryScanner {
         )
 
         val candidates = mutableListOf<TopCandidate>()
-        if (isSaf) {
+        if (isDrive) {
+            val listing = DriveSyncManager.listDriveFolder(db, rawLibPath, null)
+            for (fl in listing.files) {
+                if (fl.name.startsWith(".")) continue
+                val ext = extOf(fl.name)
+                if (!isRecognizedSingleFile(ext)) continue
+                val role = classifyRole(fl.name, fl.name, ext, kind)
+                val uri = "gdrive://${fl.id}"
+                val single = listOf(IndexedFile(fl.name, uri, fl.name, ext, role, fl.size))
+                candidates.add(TopCandidate(fl.name, uri, "file", fl.size, single, ""))
+            }
+            for (sub in listing.folders) {
+                if (sub.name.startsWith(".")) continue
+                val subListing = try { DriveSyncManager.listDriveFolder(db, sub.id, null) } catch (_: Exception) { null }
+                if (subListing == null) continue
+                val idxFiles = mutableListOf<IndexedFile>()
+                var totalBytes = 0L
+                for (fl in subListing.files) {
+                    if (fl.name.startsWith(".")) continue
+                    val ext = extOf(fl.name)
+                    val role = classifyRole("${sub.name}/${fl.name}", fl.name, ext, kind)
+                    totalBytes += fl.size
+                    idxFiles.add(IndexedFile(fl.name, "gdrive://${fl.id}", fl.name, ext, role, fl.size))
+                }
+                if (idxFiles.isEmpty()) continue
+                val sorted = sortIndexedFiles(idxFiles)
+                candidates.add(TopCandidate(sub.name, "gdrive://${sub.id}", "dir", totalBytes, sorted, ""))
+            }
+        } else if (isSaf) {
             val safRoot = StorageHelper.getSafInfo(db.appContext, rawLibPath)
             if (safRoot == null || !safRoot.isDir) {
                 throw IllegalStateException("El disco USB SAF no está conectado o perdió permiso: $rawLibPath")

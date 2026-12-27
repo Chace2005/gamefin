@@ -22,6 +22,8 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
   const [scanningId, setScanningId] = useState(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [driveRootInput, setDriveRootInput] = useState('');
+  const [importingDrive, setImportingDrive] = useState(false);
 
   // Visual Folder Browser state
   const [showBrowser, setShowBrowser] = useState(() => libraries.length === 0);
@@ -146,13 +148,33 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
     }
   }
 
+  async function handleImportDriveRoot(e) {
+    e.preventDefault();
+    if (!driveRootInput.trim()) return;
+    setError('');
+    setMessage('');
+    setImportingDrive(true);
+    try {
+      const res = await api.importDriveRoot(driveRootInput.trim());
+      setDriveRootInput('');
+      setMessage(
+        `☁️ Importadas ${res.count || 0} carpetas de Google Drive (${res.total_games || 0} juegos detectados).`
+      );
+      onChanged();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setImportingDrive(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-2xl bg-jf-surface border border-jf-border rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
         <div className="px-6 py-4 border-b border-jf-border flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <FolderPlus className="w-5 h-5 text-jf-cyan" />
-            <h2 className="font-semibold text-lg text-white">Gestionar Bibliotecas de Disco</h2>
+            <h2 className="font-semibold text-lg text-white">Gestionar Bibliotecas (Disco USB y Google Drive)</h2>
           </div>
           <button onClick={onClose} className="text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
@@ -170,6 +192,37 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
               {message}
             </div>
           )}
+
+          {/* 1-click Google Drive root folder importer (e.g. 0Games) */}
+          <form onSubmit={handleImportDriveRoot} className="space-y-3 bg-emerald-950/30 p-4 rounded-xl border border-emerald-500/30">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-emerald-200">
+                ☁️ Importar bibliotecas desde Google Drive (5 TB)
+              </h3>
+              <span className="text-[11px] text-emerald-300/80">
+                Detecta Juegos PC, Switch, PS2, Xbox 360…
+              </span>
+            </div>
+            <p className="text-xs text-slate-300">
+              Pegá el enlace o ID de tu carpeta raíz en Google Drive (ej. <strong>0Games</strong>). GameFin creará una biblioteca por cada subcarpeta de juegos (ignorando <code>Savegame</code>) y las escaneará automáticamente.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={driveRootInput}
+                onChange={(e) => setDriveRootInput(e.target.value)}
+                placeholder="https://drive.google.com/drive/folders/1vW0I1... o ID de carpeta"
+                className="flex-1 px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono focus:outline-none focus:border-emerald-400"
+              />
+              <button
+                type="submit"
+                disabled={importingDrive || !driveRootInput.trim()}
+                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-semibold transition disabled:opacity-50 whitespace-nowrap"
+              >
+                {importingDrive ? 'Importando...' : '⚡ Importar subcarpetas'}
+              </button>
+            </div>
+          </form>
 
           {/* New library form */}
           <form onSubmit={handleCreate} className="space-y-4 bg-jf-card/60 p-4 rounded-xl border border-jf-border">
@@ -331,6 +384,7 @@ export default function LibraryModal({ libraries, onClose, onChanged }) {
                   <option value="pc">Juegos de PC / Instaladores / ISOs</option>
                   <option value="portable">Juegos Portables</option>
                   <option value="rom">ROMs / Emuladores</option>
+                  <option value="gdrive">☁️ Carpeta de Google Drive (URL o ID)</option>
                 </select>
               </div>
             </div>

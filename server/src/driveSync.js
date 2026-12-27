@@ -163,3 +163,155 @@ export async function downloadSaveFromDrive(driveFileId, userId = null) {
 
   return null;
 }
+
+let cachedDriveToken = { token: '', key: '', expiresAt: 0 };
+
+export function extractDriveFolderId(raw = '') {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  const withoutScheme = /^gdrive:\/\//i.test(trimmed)
+    ? trimmed.slice('gdrive://'.length).trim().replace(/^\/+|\/+$/g, '')
+    : trimmed;
+  const m1 = withoutScheme.match(/drive\.google\.com\/(?:drive\/(?:u\/\d+\/)?folders|open\?id=)([a-zA-Z0-9_-]{10,})/);
+  if (m1) return m1[1];
+  const m2 = withoutScheme.match(/\/folders\/([a-zA-Z0-9_-]{10,})/);
+  if (m2) return m2[1];
+  return withoutScheme.split('?')[0].split('/')[0].trim();
+}
+
+export function inferPlatformFromFolderName(name = '') {
+  const low = String(name || '').toLowerCase();
+  if (low.includes('switch') || low.includes('nsw')) return 'Nintendo Switch';
+  if (low.includes('xbox 360') || low.includes('x360') || low.includes('xbox360')) return 'Xbox 360';
+  if (low.includes('xbox')) return 'Xbox';
+  if (low.includes('ps5')) return 'PS5';
+  if (low.includes('ps4')) return 'PS4';
+  if (low.includes('ps3')) return 'PS3';
+  if (low.includes('ps2')) return 'PS2';
+  if (low.includes('ps1') || low.includes('psx')) return 'PS1';
+  if (low.includes('psp')) return 'PSP';
+  if (low.includes('vita')) return 'PS Vita';
+  if (low.includes('wii u') || low.includes('wiiu')) return 'Wii U';
+  if (low.includes('wii')) return 'Wii';
+  if (low.includes('gamecube') || low.includes('gcn')) return 'GameCube';
+  if (low.includes('3ds')) return 'Nintendo 3DS';
+  if (low.includes('nds') || low.includes('nintendo ds')) return 'Nintendo DS';
+  if (low.includes('gba')) return 'Game Boy Advance';
+  if (low.includes('n64')) return 'Nintendo 64';
+  if (low.includes('snes')) return 'SNES';
+  if (low.includes('pc') || low.includes('windows') || low.includes('steam')) return 'PC';
+  return '';
+}
+
+export function getSharedDriveConfig(db, preferredUserId = null) {
+  if (preferredUserId) {
+    const c = getDriveConfig(preferredUserId);
+    if (c.bridgeUrl || c.oauthToken) return c;
+  }
+  try {
+    const admins = db.prepare('SELECT id FROM users WHERE is_admin = 1').all();
+    for (const a of admins) {
+      const c = getDriveConfig(a.id);
+      if (c.bridgeUrl || c.oauthToken) return c;
+    }
+  } catch {}
+  return getDriveConfig(null);
+}
+
+export async function getFreshDriveAccessToken(db, userId = null, forceRefresh = false) {
+  const cfg = getSharedDriveConfig(db, userId);
+  const now = Date.now();
+  const key = `${cfg.bridgeUrl}|${cfg.oauthToken}`;
+  if (!forceRefresh && cachedDriveToken.token && cachedDriveToken.key === key && now < cachedDriveToken.expiresAt) {
+    return cachedDriveToken.token;
+  }
+  if (cfg.bridgeUrl) {
+    const url = new URL(cfg.bridgeUrl);
+    url.searchParams.set('action', 'token');
+    if (cfg.bridgeSecret) url.searchParams.set('secret', cfg.bridgeSecret);
+    const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+    const raw = await res.text();
+    if (raw.trimStart().startsWith('<')) {
+      throw new Error(`Apps Script devolvió HTML (HTTP ${res.status}). Verificá permisos 'Cualquier persona'.`);
+    }
+    const data = JSON.parse(raw || '{}');
+    const tok = String(data.accessToken || '').trim();
+    if (res.ok && tok) {
+      const ttl = Math.max(300, Math.min(3300, Number(data.expiresIn || 2700)));
+      cachedDriveToken = { token: tok, key, expiresAt: now + ttl * 1000 };
+      return tok;
+    }
+    if (!cfg.oauthToken) {
+      throw new Error(
+        'Actualizá tu Google Apps Script con docs/google-drive-bridge.gs (v2) e implementá una Nueva versión para habilitar descargas/subidas de juegos grandes en Google Drive.'
+      );
+    }
+  }
+  if (cfg.oauthToken) return cfg.oauthToken;
+  throw new Error('Google Drive no está configurado. Configuralo primero en Ajustes -> Google Drive.');
+}
+
+export async function listDriveFolder(db, rawFolderId, userId = null) {
+  const folderId = extractDriveFolderId(rawFolderId);
+  if (!folderId) throw new Error('ID de carpeta de Google Drive inválido.');
+  const cfg = getSharedDriveConfig(db, userId);
+
+  let token = '';
+  try {
+    token = await getFreshDriveAccessToken(db, userId);
+  } catch {}
+
+  if (token) {
+    const folders = [];
+    const files = [];
+    let pageToken = '';
+    for (let page = 0; page < 10; page++) {
+      const q = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+      const fields = encodeURIComponent('nextPageToken,files(id,name,mimeType,size)');
+      const pt = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+      const res = await fetch(
+        `https://www.googleapis.com/drive/v3/files?q=${q}&fields=${fields}&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pt}`,
+        { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) }
+      );
+      if (!res.ok) {
+        if (res.status === 401) cachedDriveToken = { token: '', key: '', expiresAt: 0 };
+        break;
+      }
+      const data = await res.json();
+      for (const f of data.files || []) {
+        const isFolder = f.mimeType === 'application/vnd.google-apps.folder';
+        const item = {
+          id: f.id,
+          name: f.name,
+          size: Number(f.size || 0),
+          mimeType: f.mimeType || '',
+          isFolder,
+        };
+        if (isFolder) folders.push(item);
+        else files.push(item);
+      }
+      pageToken = data.nextPageToken || '';
+      if (!pageToken) return { folderId, folderName: folderId, folders, files };
+    }
+  }
+
+  if (cfg.bridgeUrl) {
+    const url = new URL(cfg.bridgeUrl);
+    url.searchParams.set('action', 'list');
+    url.searchParams.set('folderId', folderId);
+    if (cfg.bridgeSecret) url.searchParams.set('secret', cfg.bridgeSecret);
+    const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.error || !Array.isArray(data.files)) {
+      throw new Error(data.error || 'Actualizá tu Apps Script con docs/google-drive-bridge.gs (v2) para listar carpetas de Google Drive.');
+    }
+    return {
+      folderId,
+      folderName: data.folderName || folderId,
+      folders: (data.folders || []).map((f) => ({ id: f.id, name: f.name, size: 0, mimeType: 'application/vnd.google-apps.folder', isFolder: true })),
+      files: (data.files || []).map((f) => ({ id: f.id, name: f.name, size: Number(f.size || 0), mimeType: f.mimeType || '', isFolder: false })),
+    };
+  }
+
+  throw new Error('No se pudo listar la carpeta de Google Drive. Configurá Google Drive en Ajustes.');
+}

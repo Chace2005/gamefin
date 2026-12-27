@@ -55,9 +55,14 @@ export default function GameCard({ game, onClick, onToggleFavorite }) {
           />
         </button>
 
-        {/* Bottom badges (DLCs, Saves, Playtime, Verified) */}
+        {/* Bottom badges (Drive, DLCs, Saves, Playtime, Verified) */}
         <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between gap-1">
           <div className="flex flex-wrap items-center gap-1">
+            {String(game.abs_path || '').startsWith('gdrive://') && (
+              <span className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-900/80 text-emerald-200 border border-emerald-500/40">
+                ☁️ Drive
+              </span>
+            )}
             {game.dlc_count > 0 && (
               <span className="inline-flex items-center gap-1 text-[10px] font-medium px-1.5 py-0.5 rounded bg-black/70 text-purple-300 border border-purple-500/30">
                 <Layers className="w-3 h-3" />

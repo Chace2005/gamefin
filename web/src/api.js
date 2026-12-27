@@ -78,6 +78,12 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body),
     }),
+  importDriveRoot: (folder) =>
+    request('/api/libraries/import-drive-root', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folder }),
+    }),
   deleteLibrary: (id) => request(`/api/libraries/${id}`, { method: 'DELETE' }),
   scanLibrary: (id) => request(`/api/libraries/${id}/scan`, { method: 'POST' }),
   scanAllLibraries: () => request('/api/libraries/scan-all', { method: 'POST' }),

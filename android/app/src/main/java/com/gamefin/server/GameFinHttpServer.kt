@@ -596,16 +596,31 @@ class GameFinHttpServer(
                     val body = JSONObject(call.receiveText().ifBlank { "{}" })
                     val name = body.optString("name", "").trim()
                     val libPath = body.optString("path", "").trim()
-                    val kind = body.optString("kind", "mixed")
-                    val platformHint = body.optString("platform_hint", "").trim()
+                    var kind = body.optString("kind", "mixed")
+                    var platformHint = body.optString("platform_hint", "").trim()
 
                     if (name.isEmpty() || libPath.isEmpty()) {
                         call.respondJson(JSONObject().put("error", "Los campos 'name' y 'path' son obligatorios."), HttpStatusCode.BadRequest)
                         return@post
                     }
 
+                    val isDriveReq = kind == "gdrive" ||
+                        libPath.startsWith("gdrive://", ignoreCase = true) ||
+                        libPath.contains("drive.google.com/", ignoreCase = true)
+
                     val normalizedPath: String
-                    if (StorageHelper.isContentUri(libPath)) {
+                    if (isDriveReq) {
+                        val folderId = DriveSyncManager.extractFolderId(libPath)
+                        if (folderId.isEmpty()) {
+                            call.respondJson(JSONObject().put("error", "ID o enlace de carpeta de Google Drive inválido."), HttpStatusCode.BadRequest)
+                            return@post
+                        }
+                        kind = "gdrive"
+                        if (platformHint.isEmpty()) {
+                            platformHint = DriveSyncManager.inferPlatformFromFolderName(name)
+                        }
+                        normalizedPath = "gdrive://$folderId"
+                    } else if (StorageHelper.isContentUri(libPath)) {
                         val safInfo = StorageHelper.getSafInfo(appContext, libPath)
                         if (safInfo == null || !safInfo.isDir) {
                             call.respondJson(
@@ -642,6 +657,91 @@ class GameFinHttpServer(
                     } catch (e: Exception) {
                         val code = if (e.message?.contains("UNIQUE", true) == true) HttpStatusCode.Conflict else HttpStatusCode.BadRequest
                         call.respondJson(JSONObject().put("error", e.message ?: "Error creando biblioteca"), code)
+                    }
+                }
+
+                // Import all console/PC subfolders from a root Google Drive folder (e.g. 0Games) in 1 click (Admin only)
+                post("/api/libraries/import-drive-root") {
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede importar bibliotecas de Google Drive."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val rawFolder = body.optString("folder", body.optString("folder_id", "")).trim()
+                    val rootId = DriveSyncManager.extractFolderId(rawFolder)
+                    if (rootId.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "Pegá el enlace o ID de tu carpeta raíz (ej. 0Games) en Google Drive."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    try {
+                        val listing = DriveSyncManager.listDriveFolder(db, rootId, reqUid)
+                        val existingLibs = db.listLibraries()
+                        val existingByPath = mutableMapOf<String, Long>()
+                        for (i in 0 until existingLibs.length()) {
+                            val l = existingLibs.getJSONObject(i)
+                            existingByPath[l.optString("path", "")] = l.optLong("id")
+                        }
+                        val imported = JSONArray()
+                        var totalGames = 0
+                        for (sub in listing.folders) {
+                            val low = sub.name.lowercase().trim()
+                            if (low == "savegame" || low == "savegames" || low == "0savegames" || low.startsWith(".")) continue
+                            val gPath = "gdrive://${sub.id}"
+                            val plat = DriveSyncManager.inferPlatformFromFolderName(sub.name)
+                            val libId = existingByPath[gPath] ?: db.insertLibrary(sub.name, gPath, "gdrive", plat)
+                            val scanRes = try { LibraryScanner.scanLibrary(db, libId) } catch (_: Exception) { JSONObject().put("total", 0) }
+                            totalGames += scanRes.optInt("total", 0)
+                            imported.put(JSONObject().apply {
+                                put("id", libId)
+                                put("name", sub.name)
+                                put("path", gPath)
+                                put("platform_hint", plat)
+                                put("games", scanRes.optInt("total", 0))
+                            })
+                        }
+                        call.respondJson(JSONObject().apply {
+                            put("ok", true)
+                            put("imported", imported)
+                            put("count", imported.length())
+                            put("total_games", totalGames)
+                        })
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "Error importando carpetas de Google Drive"), HttpStatusCode.BadRequest)
+                    }
+                }
+
+                // Fresh Google Drive OAuth token + folder ID for direct resumable upload from GameFin Duo (Admin only)
+                post("/api/libraries/{id}/drive-upload-token") {
+                    if (!call.checkLanPin()) return@post
+                    val reqUid = call.request.headers["X-GameFin-User"]?.toLongOrNull()
+                    if (db.hasAnyUsers() && !db.isAdminUser(reqUid)) {
+                        call.respondJson(JSONObject().put("error", "Solo el administrador puede subir juegos a Google Drive."), HttpStatusCode.Forbidden)
+                        return@post
+                    }
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val lib = db.getLibrary(id)
+                    if (lib == null) {
+                        call.respondJson(JSONObject().put("error", "Biblioteca no encontrada."), HttpStatusCode.NotFound)
+                        return@post
+                    }
+                    val rawPath = lib.optString("path", "")
+                    if (lib.optString("kind") != "gdrive" && !rawPath.startsWith("gdrive://", ignoreCase = true)) {
+                        call.respondJson(JSONObject().put("error", "Esta biblioteca no es de Google Drive."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    try {
+                        val folderId = DriveSyncManager.extractFolderId(rawPath)
+                        val token = DriveSyncManager.getFreshAccessToken(db, reqUid)
+                        call.respondJson(JSONObject().apply {
+                            put("ok", true)
+                            put("library_id", id)
+                            put("library_name", lib.optString("name", ""))
+                            put("folder_id", folderId)
+                            put("access_token", token)
+                        })
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "No se pudo obtener token de Google Drive"), HttpStatusCode.BadGateway)
                     }
                 }
 
@@ -1024,6 +1124,59 @@ class GameFinHttpServer(
                         ContentDisposition.Attachment.withParameter(ContentDisposition.Parameters.FileName, file.name).toString()
                     )
                     call.respondFile(file)
+                }
+
+                get("/api/games/{id}/drive-download-info") {
+                    val id = call.parameters["id"]?.toLongOrNull() ?: 0L
+                    val detail = db.getGameDetail(id)
+                    val game = detail?.optJSONObject("game")
+                    if (game == null) {
+                        call.respondJson(JSONObject().put("error", "Juego no encontrado."), HttpStatusCode.NotFound)
+                        return@get
+                    }
+                    val absPath = game.optString("abs_path", "")
+                    val filesArr = detail.optJSONArray("files") ?: JSONArray()
+                    var targetUri = ""
+                    var targetName = game.optString("rel_path", "")
+                    var targetSize = game.optLong("size_bytes", 0L)
+                    if (game.optString("entry_type") == "file" && absPath.startsWith("gdrive://", ignoreCase = true)) {
+                        targetUri = absPath
+                        if (filesArr.length() > 0) {
+                            val f0 = filesArr.getJSONObject(0)
+                            if (f0.optString("file_name").isNotBlank()) targetName = f0.optString("file_name")
+                            if (f0.optLong("size_bytes", 0L) > 0L) targetSize = f0.optLong("size_bytes")
+                        }
+                    } else {
+                        for (i in 0 until filesArr.length()) {
+                            val f = filesArr.getJSONObject(i)
+                            val fa = f.optString("abs_path", "")
+                            if (fa.startsWith("gdrive://", ignoreCase = true)) {
+                                targetUri = fa
+                                targetName = f.optString("file_name", targetName)
+                                targetSize = f.optLong("size_bytes", targetSize)
+                                break
+                            }
+                        }
+                    }
+                    if (targetUri.isEmpty()) {
+                        call.respondJson(JSONObject().put("error", "Este juego no está alojado en Google Drive."), HttpStatusCode.BadRequest)
+                        return@get
+                    }
+                    try {
+                        val driveFileId = DriveSyncManager.extractFolderId(targetUri)
+                        val token = DriveSyncManager.getFreshAccessToken(db, null)
+                        val downloadUrl = "https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(driveFileId, "UTF-8")}?alt=media&acknowledgeAbuse=true"
+                        call.respondJson(JSONObject().apply {
+                            put("ok", true)
+                            put("drive_file_id", driveFileId)
+                            put("file_name", targetName.ifBlank { sanitizeFileName(game.optString("title", "game")) + ".zip" })
+                            put("size_bytes", targetSize)
+                            put("access_token", token)
+                            put("download_url", downloadUrl)
+                        })
+                    } catch (e: Exception) {
+                        call.respondJson(JSONObject().put("error", e.message ?: "No se pudo preparar descarga de Google Drive"), HttpStatusCode.BadGateway)
+                    }
                 }
 
                 get("/api/games/{id}/download") {
