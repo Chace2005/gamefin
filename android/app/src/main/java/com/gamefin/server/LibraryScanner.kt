@@ -109,6 +109,76 @@ object LibraryScanner {
         return name.ifBlank { rawName }
     }
 
+    fun normalizeGenresList(rawGenres: Collection<String>): String {
+        val out = LinkedHashSet<String>()
+        for (raw in rawGenres) {
+            val s = raw.lowercase().trim()
+            if (s.isEmpty()) continue
+            when {
+                s.contains("action") || s.contains("acción") || s.contains("accion") || s.contains("shooter") -> out.add("Acción")
+                s.contains("adventure") || s.contains("aventura") -> out.add("Aventura")
+                s.contains("sport") || s.contains("deporte") -> out.add("Deportes")
+                s.contains("music") || s.contains("música") || s.contains("musica") || s.contains("rhythm") -> out.add("Música")
+                s.contains("rpg") || s.contains("role") || s.contains("rol") -> out.add("RPG")
+                s.contains("racing") || s.contains("carrera") -> out.add("Carreras")
+                s.contains("horror") || s.contains("terror") -> out.add("Terror")
+                s.contains("strateg") || s.contains("estrateg") || s.contains("tactics") -> out.add("Estrategia")
+                s.contains("fight") || s.contains("lucha") -> out.add("Lucha")
+                s.contains("platform") || s.contains("plataforma") -> out.add("Plataformas")
+                s.contains("simulat") || s.contains("simulac") -> out.add("Simulación")
+                s.contains("indie") -> out.add("Indie")
+                s.contains("+18") || s.contains("18+") || s.contains("adult") || s.contains("nsfw") || s.contains("sexual") -> out.add("+18")
+            }
+        }
+        return out.joinToString(", ")
+    }
+
+    fun inferGenresFromTitle(title: String): String {
+        val t = title.lowercase()
+        val tags = LinkedHashSet<String>()
+        if (Regex("\\b(sekiro|battlefield|gears|cyberpunk|god of war|gta|grand theft|call of duty|doom|halo|devil may cry|uncharted|batman|spider-?man|assassin|far cry|metal gear|hitman|red dead|tomb raider|max payne|mafia|crysis|wolfenstein|bioshock|borderlands|metro|sniper|titanfall|watch dogs|just cause|sleeping dogs|bayonetta|ninja gaiden|nioh|ghost of tsushima|control|hades|dead cells|katana|hotline miami|armored core|warhammer|helldivers|apex|valorant|counter-?strike|half-?life|portal|quake|unreal|f\\.e\\.a\\.r|prototype|infamous|yakuza|like a dragon)\\b").containsMatchIn(t)) {
+            tags.add("Acción")
+        }
+        if (Regex("\\b(zelda|uncharted|tomb raider|red dead|assassin|god of war|spider-?man|sekiro|hollow knight|ori|metroid|castlevania|horizon|last of us|stray|it takes two|a way out|subnautica|outer wilds|firewatch|life is strange|plague tale|star wars|jedi|hogwarts|indiana jones|minecraft|terraria|no man's sky)\\b").containsMatchIn(t)) {
+            tags.add("Aventura")
+        }
+        if (Regex("\\b(mega man|megaman|mario|sonic|hollow knight|celeste|rayman|crash bandicoot|spyro|kirby|donkey kong|ori |cuphead|metroid|castlevania|shovel knight|blasphemous|littlebigplanet|astro bot|sackboy|super meat boy|limbo|inside|klonoa|banjo|psychonauts|a hat in time)\\b").containsMatchIn(t)) {
+            tags.add("Plataformas")
+        }
+        if (Regex("\\b(fifa|ea sports fc|fc 2[4-9]|pes |efootball|pro evolution|nba|wwe|ufc|tennis|golf|madden|nhl|mlb|rocket league|tony hawk|skate|virtua tennis|top spin|riders republic|steep|nba 2k|football manager|captain tsubasa|mario strikers)\\b").containsMatchIn(t)) {
+            tags.add("Deportes")
+        }
+        if (Regex("\\b(need for speed|nfs|forza|gran turismo|mario kart|f1 |formula 1|dirt |burnout|assetto|wrc|trackmania|wipeout|grid |midnight club|project cars|crew |hot wheels|flatout|wreckfest|split/second|ridge racer|outrun|crazy taxi)\\b").containsMatchIn(t)) {
+            tags.add("Carreras")
+        }
+        if (Regex("\\b(guitar hero|rock band|just dance|osu|beat saber|friday night funkin|rhythm|hatsune miku|taiko|hi-?fi rush|crypt of the necrodancer|patapon|parappa|dj hero|singstar|clone hero|muse dash|trombone champ)\\b").containsMatchIn(t)) {
+            tags.add("Música")
+        }
+        if (Regex("\\b(dragon ball|mortal kombat|street fighter|tekken|smash bros|king of fighters|kof|guilty gear|injustice|soulcalibur|naruto|marvel vs|capcom vs|blazblue|skullgirls|brawlhalla|virtua fighter|dead or alive|samurai shodown|fatal fury|saint seiya|one piece|jump force|budokai|xenoverse|sparking|kakarot)\\b").containsMatchIn(t)) {
+            tags.add("Lucha")
+            tags.add("Acción")
+        }
+        if (Regex("\\b(final fantasy|elden ring|dark souls|demon's souls|bloodborne|witcher|skyrim|elder scrolls|fallout|persona|pokemon|pokémon|chrono|diablo|baldur|mass effect|dragon quest|monster hunter|xenoblade|octopath|nier|kingdom hearts|cyberpunk|starfield|divinity|pillars of eternity|pathfinder|dragon age|tales of|shin megami|ys |fire emblem|disgaea|suikoden|undertale|deltarune|sea of stars|chained echoes|lies of p|palworld)\\b").containsMatchIn(t)) {
+            tags.add("RPG")
+        }
+        if (Regex("\\b(resident evil|silent hill|outlast|amnesia|dead space|fatal frame|phasmophobia|fnaf|five nights|alan wake|evil within|little nightmares|alien isolation|left 4 dead|dying light|dead by daylight|visage|layers of fear|soma|until dawn|the quarry|signalis|tormented souls|scorn|fatal|project zero|clock tower|manhunt|condemned)\\b").containsMatchIn(t)) {
+            tags.add("Terror")
+        }
+        if (Regex("\\b(worms|age of empires|age of mythology|civilization|starcraft|warcraft|xcom|total war|command & conquer|red alert|fire emblem|advance wars|plants vs zombies|into the breach|simcity|cities:? skylines|factorio|rimworld|crusader kings|europa universalis|stellaris|hearts of iron|tactics|gears tactics|anno |company of heroes|stronghold|tropico|frostpunk|civilization|desperados|shadow tactics|balatro|slay the spire)\\b").containsMatchIn(t)) {
+            tags.add("Estrategia")
+        }
+        if (Regex("\\b(the sims|sims |euro truck|american truck|flight simulator|farming simulator|stardew valley|animal crossing|harvest moon|story of seasons|planet coaster|planet zoo|two point|powerwash|house flipper|kerbal|rollercoaster|pc building|car mechanic|cooking simulator|goat simulator|truck simulator|football manager)\\b").containsMatchIn(t)) {
+            tags.add("Simulación")
+        }
+        if (Regex("\\b(hollow knight|celeste|stardew|undertale|hades|cuphead|dead cells|balatro|vampire survivors|terraria|subnautica|outer wilds|shovel knight|blasphemous|katana zero|hotline miami|limbo|inside|stray|cult of the lamb|dave the diver|dredge|inscryption|slay the spire|risk of rain)\\b").containsMatchIn(t)) {
+            tags.add("Indie")
+        }
+        if (Regex("\\b(\\+18|18\\+|nsfw|hentai|eroge|adult|lewd|honey select|koikatsu|illusion|summer clover|being a dik|lust|succubus|nekopara|senran kagura)\\b").containsMatchIn(t)) {
+            tags.add("+18")
+        }
+        return tags.joinToString(", ")
+    }
+
     private fun sortIndexedFiles(files: MutableList<IndexedFile>): List<IndexedFile> {
         val roleWeight = mapOf(
             "installer" to 1, "iso" to 2, "rom" to 3, "main" to 4,
@@ -312,16 +382,19 @@ object LibraryScanner {
                 var existingLocalCover = ""
                 var existingSaveHint = ""
                 var existingTitle = ""
-                wdb.rawQuery("SELECT id, local_cover_path, save_path_hint, title FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
+                var existingGenres = ""
+                wdb.rawQuery("SELECT id, local_cover_path, save_path_hint, title, genres FROM games WHERE abs_path = ?", arrayOf(absPath)).use { c ->
                     if (c.moveToFirst()) {
                         existingId = c.getLong(0)
                         existingLocalCover = c.getString(1) ?: ""
                         existingSaveHint = c.getString(2) ?: ""
                         existingTitle = c.getString(3) ?: ""
+                        existingGenres = c.getString(4) ?: ""
                     }
                 }
 
                 val resolvedTitle = existingTitle.ifBlank { cleanTitle(entryName) }
+                val autoGenres = if (existingGenres.isBlank()) inferGenresFromTitle(resolvedTitle) else existingGenres
                 val autoSaveHint = if (existingSaveHint.isBlank()) {
                     val probe = JSONObject().apply {
                         put("title", resolvedTitle)
@@ -337,12 +410,15 @@ object LibraryScanner {
                 val gameId: Long = if (existingId != null) {
                     val cv = ContentValues().apply {
                         put("size_bytes", totalSize)
-                        put("game_type", gameType)
+                        // Never overwrite manually edited game_type, platform, title, or genres on rescan
                         if (existingLocalCover.isBlank() && localCoverPath.isNotBlank()) {
                             put("local_cover_path", localCoverPath)
                         }
                         if (existingSaveHint.isBlank() && autoSaveHint.isNotBlank()) {
                             put("save_path_hint", autoSaveHint)
+                        }
+                        if (existingGenres.isBlank() && autoGenres.isNotBlank()) {
+                            put("genres", autoGenres)
                         }
                         put("is_missing", 0)
                     }
@@ -361,6 +437,9 @@ object LibraryScanner {
                         put("platform", platform)
                         put("size_bytes", totalSize)
                         put("local_cover_path", localCoverPath)
+                        if (autoGenres.isNotBlank()) {
+                            put("genres", autoGenres)
+                        }
                         if (autoSaveHint.isNotBlank()) {
                             put("save_path_hint", autoSaveHint)
                         }

@@ -35,6 +35,7 @@ export default function SettingsModal({ onClose, onSaved }) {
   const [testingDrive, setTestingDrive] = useState(false);
   const [syncingDrive, setSyncingDrive] = useState(false);
   const [autoCovering, setAutoCovering] = useState(false);
+  const [autoTagging, setAutoTagging] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [notice, setNotice] = useState('');
@@ -129,6 +130,23 @@ export default function SettingsModal({ onClose, onSaved }) {
       setError(err.message);
     } finally {
       setAutoCovering(false);
+    }
+  }
+
+  async function handleAutoTags() {
+    setAutoTagging(true);
+    setNotice('');
+    setError('');
+    try {
+      const res = await api.autoFetchTags();
+      setNotice(
+        `✨ Etiquetas detectadas automáticamente en ${res.updated} de ${res.checked} juegos sin géneros.`
+      );
+      onSaved(serverName);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setAutoTagging(false);
     }
   }
 
@@ -247,17 +265,30 @@ export default function SettingsModal({ onClose, onSaved }) {
                   }
                   className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
                 />
-                <button
-                  type="button"
-                  onClick={handleAutoCovers}
-                  disabled={autoCovering}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-medium text-emerald-300 transition disabled:opacity-50"
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  {autoCovering
-                    ? 'Buscando carátulas en SteamGridDB...'
-                    : 'Descargar carátulas (solo juegos sin portada — no pisa las ya guardadas)'}
-                </button>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={handleAutoCovers}
+                    disabled={autoCovering}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-border text-xs font-medium text-emerald-300 transition disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {autoCovering
+                      ? 'Buscando carátulas en SteamGridDB...'
+                      : 'Descargar carátulas (solo sin portada)'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleAutoTags}
+                    disabled={autoTagging}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-jf-bg hover:bg-jf-border border border-jf-cyan/40 text-xs font-medium text-jf-cyan transition disabled:opacity-50"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {autoTagging
+                      ? 'Detectando géneros (Steam + nombre)...'
+                      : '✨ Auto-etiquetar juegos sin géneros'}
+                  </button>
+                </div>
               </div>
 
               <div>

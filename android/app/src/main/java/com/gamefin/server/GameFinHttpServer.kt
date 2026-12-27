@@ -1118,6 +1118,45 @@ class GameFinHttpServer(
                     })
                 }
 
+                // Auto-detect genre tags for all games missing genres (Steam Store + smart title dictionary)
+                post("/api/games/auto-tags") {
+                    val games = db.listGames(null, null, null, null, false, "title")
+                    var checked = 0
+                    var updated = 0
+                    for (i in 0 until games.length()) {
+                        val g = games.getJSONObject(i)
+                        if (g.optBoolean("is_missing", false)) continue
+                        if (g.optString("genres", "").isNotBlank()) continue
+                        checked++
+                        val title = g.optString("title", "").trim()
+                        if (title.isEmpty()) continue
+                        val rawList = mutableListOf<String>()
+                        try {
+                            val hits = searchSteam(title)
+                            if (hits.length() > 0) {
+                                val gStr = hits.getJSONObject(0).optString("genres", "")
+                                if (gStr.isNotBlank()) {
+                                    rawList.addAll(gStr.split(',').map { it.trim() }.filter { it.isNotEmpty() })
+                                }
+                            }
+                        } catch (_: Exception) {}
+                        val fromTitle = LibraryScanner.inferGenresFromTitle(title)
+                        if (fromTitle.isNotBlank()) {
+                            rawList.addAll(fromTitle.split(',').map { it.trim() }.filter { it.isNotEmpty() })
+                        }
+                        val normalized = LibraryScanner.normalizeGenresList(rawList)
+                        if (normalized.isNotBlank()) {
+                            db.updateGame(g.getLong("id"), JSONObject().put("genres", normalized))
+                            updated++
+                        }
+                    }
+                    call.respondJson(JSONObject().apply {
+                        put("ok", true)
+                        put("checked", checked)
+                        put("updated", updated)
+                    })
+                }
+
                 // Downloads (HTTP Range via PartialContent + streaming ZIP for folders + SAF USB support)
                 get("/api/files/{fileId}/download") {
                     val fileId = call.parameters["fileId"]?.toLongOrNull() ?: 0L

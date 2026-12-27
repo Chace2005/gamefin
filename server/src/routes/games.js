@@ -7,6 +7,7 @@ import { getDb, isAdminUser } from '../db.js';
 import { extractDriveFolderId, getFreshDriveAccessToken } from '../driveSync.js';
 import { searchRawgMetadata, searchSteamGridDbMetadata, searchSteamMetadata } from '../metadata.js';
 import { detectSavePathsForGame } from '../savePaths.js';
+import { inferGenresFromTitle, normalizeGenresList } from '../scanner.js';
 import { sanitizeFileName } from '../utils/files.js';
 import { getActiveUserId } from './users.js';
 
@@ -442,6 +443,33 @@ export default async function gamesRoutes(app) {
       }
     }
     return { checked: games.length, updated, errors };
+  });
+
+  app.post('/api/games/auto-tags', async () => {
+    const db = getDb();
+    const games = db
+      .prepare("SELECT id, title FROM games WHERE is_missing = 0 AND (genres IS NULL OR genres = '')")
+      .all();
+    let updated = 0;
+    for (const g of games) {
+      const title = String(g.title || '').trim();
+      if (!title) continue;
+      const raw = [];
+      try {
+        const hits = await searchSteamMetadata(title);
+        if (hits[0]?.genres) {
+          raw.push(...String(hits[0].genres).split(',').map((s) => s.trim()).filter(Boolean));
+        }
+      } catch {}
+      const fromTitle = inferGenresFromTitle(title);
+      if (fromTitle) raw.push(...fromTitle.split(',').map((s) => s.trim()).filter(Boolean));
+      const normalized = normalizeGenresList(raw);
+      if (normalized) {
+        db.prepare("UPDATE games SET genres = ?, updated_at = datetime('now') WHERE id = ?").run(normalized, g.id);
+        updated += 1;
+      }
+    }
+    return { ok: true, checked: games.length, updated };
   });
 
   // Record playtime (seconds) from Windows / Bazzite clients

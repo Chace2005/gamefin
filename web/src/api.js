@@ -142,6 +142,7 @@ export const api = {
   searchMetadata: (q, provider = 'steam') =>
     request(`/api/metadata/search?q=${encodeURIComponent(q)}&provider=${encodeURIComponent(provider)}`),
   autoFetchCovers: () => request('/api/games/auto-covers', { method: 'POST' }),
+  autoFetchTags: () => request('/api/games/auto-tags', { method: 'POST' }),
   checkUpdate: () => request('/api/update/check'),
 
   // Cloud Saves
