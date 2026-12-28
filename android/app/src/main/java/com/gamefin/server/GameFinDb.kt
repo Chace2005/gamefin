@@ -477,7 +477,25 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         } else {
             "g.favorite"
         }
-        val saveFilter = if (userId != null) "AND s.user_id = $userId" else ""
+        val saveCountByTitle = mutableMapOf<String, Int>()
+        val saveCountById = mutableMapOf<Long, Int>()
+        if (userId != null || !hasAnyUsers()) {
+            val scSql = if (userId != null) {
+                "SELECT g.id, g.title, COUNT(s.id) FROM saves s JOIN games g ON g.id = s.game_id WHERE s.user_id = ? GROUP BY s.game_id"
+            } else {
+                "SELECT g.id, g.title, COUNT(s.id) FROM saves s JOIN games g ON g.id = s.game_id GROUP BY s.game_id"
+            }
+            val scArgs = if (userId != null) arrayOf(userId.toString()) else emptyArray()
+            readableDatabase.rawQuery(scSql, scArgs).use { c ->
+                while (c.moveToNext()) {
+                    val gid = c.getLong(0)
+                    val cnt = c.getInt(2)
+                    saveCountById[gid] = (saveCountById[gid] ?: 0) + cnt
+                    val norm = normalizeSaveTitle(c.getString(1))
+                    if (norm.isNotEmpty()) saveCountByTitle[norm] = (saveCountByTitle[norm] ?: 0) + cnt
+                }
+            }
+        }
 
         val arr = JSONArray()
         readableDatabase.rawQuery(
@@ -485,7 +503,6 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             SELECT g.*,
                    $favSelect,
                    l.name AS library_name,
-                   (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id $saveFilter) AS save_count,
                    (SELECT COUNT(*) FROM game_files gf WHERE gf.game_id = g.id AND gf.role IN ('dlc', 'patch')) AS dlc_count
             FROM games g
             JOIN libraries l ON l.id = g.library_id
@@ -494,7 +511,13 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
             """.trimIndent(),
             args.toTypedArray()
         ).use { c ->
-            while (c.moveToNext()) arr.put(enrichGame(cursorToJson(c)))
+            while (c.moveToNext()) {
+                val obj = cursorToJson(c)
+                val norm = normalizeSaveTitle(obj.optString("title", ""))
+                val cnt = if (norm.isNotEmpty()) (saveCountByTitle[norm] ?: 0) else (saveCountById[obj.optLong("id", 0L)] ?: 0)
+                obj.put("save_count", cnt)
+                arr.put(enrichGame(obj))
+            }
         }
         return arr
     }
@@ -685,16 +708,47 @@ class GameFinDb(context: Context) : SQLiteOpenHelper(
         return arr
     }
 
+    fun normalizeSaveTitle(title: String?): String {
+        val raw = title ?: return ""
+        val noAccents = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFD)
+            .replace(Regex("[\\u0300-\\u036f]"), "")
+        return noAccents
+            .replace(Regex("\\[[^\\]]*\\]|\\([^)]*\\)"), " ")
+            .replace(Regex("\\bv?\\d+(?:\\.\\d+){1,3}\\b", RegexOption.IGNORE_CASE), " ")
+            .lowercase()
+            .replace(Regex("[^a-z0-9]+"), " ")
+            .trim()
+    }
+
+    private fun findSharedGameIds(gameId: Long): List<Long> {
+        var targetTitle = ""
+        readableDatabase.rawQuery("SELECT title FROM games WHERE id = ?", arrayOf(gameId.toString())).use { c ->
+            if (c.moveToFirst()) targetTitle = c.getString(0) ?: ""
+        }
+        val norm = normalizeSaveTitle(targetTitle)
+        if (norm.isEmpty()) return listOf(gameId)
+        val ids = linkedSetOf(gameId)
+        readableDatabase.rawQuery("SELECT id, title FROM games", null).use { c ->
+            while (c.moveToNext()) {
+                if (normalizeSaveTitle(c.getString(1)) == norm) ids.add(c.getLong(0))
+            }
+        }
+        return ids.toList()
+    }
+
     fun listGameSaves(gameId: Long, userId: Long? = null): JSONArray {
         val arr = JSONArray()
         if (userId == null && hasAnyUsers()) return arr
+        val sharedIds = findSharedGameIds(gameId)
+        val placeholders = sharedIds.joinToString(",") { "?" }
         val sql = if (userId != null) {
-            "SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM saves WHERE game_id IN ($placeholders) AND user_id = ? ORDER BY created_at DESC, id DESC"
         } else {
-            "SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC"
+            "SELECT * FROM saves WHERE game_id IN ($placeholders) ORDER BY created_at DESC, id DESC"
         }
-        val args = if (userId != null) arrayOf(gameId.toString(), userId.toString()) else arrayOf(gameId.toString())
-        readableDatabase.rawQuery(sql, args).use { c ->
+        val argsList = sharedIds.map { it.toString() }.toMutableList()
+        if (userId != null) argsList.add(userId.toString())
+        readableDatabase.rawQuery(sql, argsList.toTypedArray()).use { c ->
             while (c.moveToNext()) arr.put(cursorToJson(c))
         }
         return arr

@@ -9,6 +9,55 @@ import { downloadSaveFromDrive, getDriveConfig, uploadSaveToDrive } from '../dri
 import { sanitizeFileName } from '../utils/files.js';
 import { getActiveUserId } from './users.js';
 
+export function normalizeSaveTitle(title) {
+  return String(title || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+    .replace(/\bv?\d+(?:\.\d+){1,3}\b/gi, ' ')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function getSharedGameIds(db, gameId) {
+  const target = db.prepare('SELECT id, title FROM games WHERE id = ?').get(gameId);
+  if (!target) return [gameId];
+  const norm = normalizeSaveTitle(target.title);
+  if (!norm) return [gameId];
+  const ids = new Set([Number(gameId)]);
+  const all = db.prepare('SELECT id, title FROM games').all();
+  for (const row of all) {
+    if (normalizeSaveTitle(row.title) === norm) ids.add(Number(row.id));
+  }
+  return Array.from(ids);
+}
+
+export function getSaveCountMap(db, userId) {
+  const byTitle = new Map();
+  const byId = new Map();
+  const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+  if (!userId && hasUsers) return { byTitle, byId };
+  const rows = userId
+    ? db
+        .prepare(
+          'SELECT g.id, g.title, COUNT(s.id) AS c FROM saves s JOIN games g ON g.id = s.game_id WHERE s.user_id = ? GROUP BY s.game_id'
+        )
+        .all(userId)
+    : db
+        .prepare(
+          'SELECT g.id, g.title, COUNT(s.id) AS c FROM saves s JOIN games g ON g.id = s.game_id GROUP BY s.game_id'
+        )
+        .all();
+  for (const r of rows) {
+    const cnt = Number(r.c || 0);
+    byId.set(Number(r.id), (byId.get(Number(r.id)) || 0) + cnt);
+    const norm = normalizeSaveTitle(r.title);
+    if (norm) byTitle.set(norm, (byTitle.get(norm) || 0) + cnt);
+  }
+  return { byTitle, byId };
+}
+
 export default async function savesRoutes(app) {
   // List all recent saves across all games (strictly scoped to active user profile if set)
   app.get('/api/saves', async (req) => {
@@ -40,7 +89,7 @@ export default async function savesRoutes(app) {
     return { saves };
   });
 
-  // List saves for a specific game
+  // List saves for a specific game (shared across copies with the same normalized title)
   app.get('/api/games/:id/saves', async (req, reply) => {
     const gameId = Number(req.params.id);
     const userId = getActiveUserId(req);
@@ -51,15 +100,19 @@ export default async function savesRoutes(app) {
     }
     const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
     if (!userId && hasUsers) return { game, saves: [] };
+    const sharedIds = getSharedGameIds(db, gameId);
+    const placeholders = sharedIds.map(() => '?').join(',');
     const saves = userId
       ? db
           .prepare(
-            'SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC'
+            `SELECT * FROM saves WHERE game_id IN (${placeholders}) AND user_id = ? ORDER BY created_at DESC, id DESC`
           )
-          .all(gameId, userId)
+          .all(...sharedIds, userId)
       : db
-          .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
-          .all(gameId);
+          .prepare(
+            `SELECT * FROM saves WHERE game_id IN (${placeholders}) ORDER BY created_at DESC, id DESC`
+          )
+          .all(...sharedIds);
     return { game, saves };
   });
 

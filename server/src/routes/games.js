@@ -9,6 +9,7 @@ import { searchRawgMetadata, searchSteamGridDbMetadata, searchSteamMetadata } fr
 import { detectSavePathsForGame } from '../savePaths.js';
 import { inferGenresFromTitle, normalizeGenresList } from '../scanner.js';
 import { sanitizeFileName } from '../utils/files.js';
+import { getSaveCountMap, getSharedGameIds, normalizeSaveTitle } from './saves.js';
 import { getActiveUserId } from './users.js';
 
 function enrichGameRow(row) {
@@ -83,14 +84,13 @@ export default async function gamesRoutes(app) {
     const favSelect = userId
       ? `EXISTS (SELECT 1 FROM user_favorites uf WHERE uf.user_id = ${userId} AND uf.game_id = g.id) AS favorite`
       : 'g.favorite';
-    const saveFilter = userId ? `AND s.user_id = ${userId}` : '';
+    const { byTitle: saveCountByTitle, byId: saveCountById } = getSaveCountMap(db, userId);
 
     const rows = db
       .prepare(`
         SELECT g.*,
                ${favSelect},
                l.name AS library_name,
-               (SELECT COUNT(*) FROM saves s WHERE s.game_id = g.id ${saveFilter}) AS save_count,
                (SELECT COUNT(*) FROM game_files gf WHERE gf.game_id = g.id AND gf.role IN ('dlc', 'patch')) AS dlc_count
         FROM games g
         JOIN libraries l ON l.id = g.library_id
@@ -99,7 +99,13 @@ export default async function gamesRoutes(app) {
       `)
       .all(...params);
 
-    return { games: rows.map(enrichGameRow) };
+    return {
+      games: rows.map((row) => {
+        const norm = normalizeSaveTitle(row.title);
+        const save_count = norm ? (saveCountByTitle.get(norm) || 0) : (saveCountById.get(Number(row.id)) || 0);
+        return enrichGameRow({ ...row, save_count });
+      }),
+    };
   });
 
   app.get('/api/games/:id', async (req, reply) => {
@@ -129,15 +135,23 @@ export default async function gamesRoutes(app) {
     const files = db
       .prepare('SELECT * FROM game_files WHERE game_id = ? ORDER BY id ASC')
       .all(id);
-    const saves = userId
-      ? db
-          .prepare(
-            'SELECT * FROM saves WHERE game_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC'
-          )
-          .all(id, userId)
-      : db
-          .prepare('SELECT * FROM saves WHERE game_id = ? ORDER BY created_at DESC, id DESC')
-          .all(id);
+    const hasUsers = (db.prepare('SELECT COUNT(*) as c FROM users').get()?.c || 0) > 0;
+    let saves = [];
+    if (userId || !hasUsers) {
+      const sharedIds = getSharedGameIds(db, id);
+      const placeholders = sharedIds.map(() => '?').join(',');
+      saves = userId
+        ? db
+            .prepare(
+              `SELECT * FROM saves WHERE game_id IN (${placeholders}) AND user_id = ? ORDER BY created_at DESC, id DESC`
+            )
+            .all(...sharedIds, userId)
+        : db
+            .prepare(
+              `SELECT * FROM saves WHERE game_id IN (${placeholders}) ORDER BY created_at DESC, id DESC`
+            )
+            .all(...sharedIds);
+    }
 
     return {
       game: enrichGameRow(row),
