@@ -41,7 +41,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.17.4';
+const LAUNCHER_VERSION = '0.17.5';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -5977,12 +5977,142 @@ const server = http.createServer(async (req, res) => {
         scanLocalSaves(gameDir, 0);
       }
 
-      // 2. Server DB suggestions
+      // 2. Server DB suggestions (also gives us canonical game title)
+      let gameTitle = entry.title || (gameDir ? path.basename(gameDir) : '');
       try {
         const sr = await fetch(`${route.url}/api/games/${encodeURIComponent(id)}/detect-save-path`, { signal: AbortSignal.timeout(8000) });
         const sd = await sr.json().catch(() => ({}));
+        if (sd.game?.title) gameTitle = sd.game.title;
         for (const s of (sd.suggestions || [])) addCand(s.path, s.label || s.notes || '', s.source || 'database');
       } catch {}
+
+      // 2.5 Fuzzy disk scan across AppData / LocalAppData / Documents / Saved Games / Xbox Packages / Steam userdata / Proton compatdata
+      const compatRoot = process.platform === 'linux' ? path.join(os.homedir(), '.local', 'share', 'Steam', 'steamapps', 'compatdata') : '';
+      let compatDirs = [];
+      if (compatRoot && fs.existsSync(compatRoot)) {
+        try {
+          compatDirs = fs.readdirSync(compatRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => path.join(compatRoot, d.name, 'pfx', 'drive_c', 'users', 'steamuser'))
+            .filter((p) => fs.existsSync(p));
+        } catch {}
+      }
+
+      const STOP_WORDS = new Set(['the', 'and', 'for', 'with', 'from', 'edition', 'complete', 'deluxe', 'definitive', 'remastered', 'goty', 'game', 'games', 'portable', 'steam', 'windows', 'version', 'repack', 'elamigos', 'fitgirl', 'dodi', 'update', 'dlc']);
+      const rawWords = `${gameTitle} ${gameDir ? path.basename(gameDir) : ''}`
+        .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+        .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+        .toLowerCase()
+        .split(/[^a-z0-9]+/)
+        .filter((w) => w.length >= 4 && !STOP_WORDS.has(w) && !/^v?\d+$/.test(w));
+      const compactTitle = String(gameTitle || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+      const fuzzyTokens = Array.from(new Set([...rawWords, ...(compactTitle.length >= 5 ? [compactTitle] : [])]));
+      const fuzzyMatchName = (name) => {
+        const n = String(name || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+        if (!n || n.length < 3) return false;
+        return fuzzyTokens.some((t) => n.includes(t) || (n.length >= 5 && t.includes(n)));
+      };
+
+      const drillSaveSubdir = (baseDir) => {
+        const preferred = ['Saved/SaveGames', 'SaveGames', 'Saves', 'SaveData', 'Save', 'SystemAppData/wgs', 'LocalState'];
+        for (const sub of preferred) {
+          const p = path.join(baseDir, sub);
+          if (fs.existsSync(p)) {
+            const fp = fingerprintLocalSave(p);
+            if (fp.exists && fp.fileCount > 0) return { dir: p, sub };
+          }
+        }
+        const fp = fingerprintLocalSave(baseDir);
+        if (fp.exists && fp.fileCount > 0) return { dir: baseDir, sub: '' };
+        return null;
+      };
+
+      const SKIP_ROOT_DIRS = /^(microsoft|windows|google|temp|cache|crashdumps|nvidia|amd|intel|programs|discord|spotify|vscode|code|jetbrains|npm|node_modules|pip|python|opera|mozilla|brave|edge|chrome|adobe|steam|epicgameslauncher|gamefin|d3dscache|squirreltemp|packages)$/i;
+      const scanFuzzyRoot = (rootDir, prefixVar) => {
+        if (!rootDir || !fs.existsSync(rootDir)) return;
+        let ents = [];
+        try { ents = fs.readdirSync(rootDir, { withFileTypes: true }); } catch { return; }
+        for (const ent of ents) {
+          if (!ent.isDirectory() || ent.name.startsWith('.')) continue;
+          const full = path.join(rootDir, ent.name);
+          if (ent.name.toLowerCase() === 'packages' && prefixVar === '%LOCALAPPDATA%') {
+            // Check Xbox/UWP Packages matching game tokens
+            let pkgs = [];
+            try { pkgs = fs.readdirSync(full, { withFileTypes: true }); } catch {}
+            for (const pkg of pkgs) {
+              if (!pkg.isDirectory() || !fuzzyMatchName(pkg.name)) continue;
+              const hit = drillSaveSubdir(path.join(full, pkg.name));
+              if (hit) {
+                const rel = path.relative(rootDir, hit.dir).replace(/\\/g, '/');
+                addCand(`${prefixVar}/${rel}`, 'Xbox / Microsoft Store en disco', 'disk');
+              }
+            }
+            continue;
+          }
+          if (SKIP_ROOT_DIRS.test(ent.name)) continue;
+          if (fuzzyMatchName(ent.name)) {
+            const hit = drillSaveSubdir(full);
+            if (hit) {
+              const rel = path.relative(rootDir, hit.dir).replace(/\\/g, '/');
+              addCand(`${prefixVar}/${rel}`, 'Detectada en disco', 'disk');
+            }
+            continue;
+          }
+          // Check 1 level deeper for publisher folders (e.g. "The Coalition/GearsOfWarEDay", "FromSoftware/...")
+          let subEnts = [];
+          try { subEnts = fs.readdirSync(full, { withFileTypes: true }); } catch {}
+          for (const sub of subEnts) {
+            if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+            if (fuzzyMatchName(sub.name)) {
+              const hit = drillSaveSubdir(path.join(full, sub.name));
+              if (hit) {
+                const rel = path.relative(rootDir, hit.dir).replace(/\\/g, '/');
+                addCand(`${prefixVar}/${rel}`, 'Detectada en disco', 'disk');
+              }
+            }
+          }
+        }
+      };
+
+      if (fuzzyTokens.length > 0) {
+        if (process.platform === 'win32') {
+          const home = os.homedir();
+          scanFuzzyRoot(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), '%LOCALAPPDATA%');
+          scanFuzzyRoot(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), '%APPDATA%');
+          scanFuzzyRoot(path.join(home, 'Documents'), '%DOCUMENTS%');
+          scanFuzzyRoot(path.join(home, 'Documents', 'My Games'), '%DOCUMENTS%/My Games');
+          scanFuzzyRoot(path.join(home, 'Saved Games'), '%USERPROFILE%/Saved Games');
+          scanFuzzyRoot(path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Documents'), '%PUBLIC%/Documents');
+        } else if (compatDirs.length) {
+          for (const su of compatDirs) {
+            scanFuzzyRoot(path.join(su, 'AppData', 'Local'), '%LOCALAPPDATA%');
+            scanFuzzyRoot(path.join(su, 'AppData', 'Roaming'), '%APPDATA%');
+            scanFuzzyRoot(path.join(su, 'Documents'), '%DOCUMENTS%');
+            scanFuzzyRoot(path.join(su, 'Documents', 'My Games'), '%DOCUMENTS%/My Games');
+            scanFuzzyRoot(path.join(su, 'Saved Games'), '%USERPROFILE%/Saved Games');
+          }
+        }
+      }
+
+      // Check Steam userdata/<steamId>/<storeId>/remote if this is a Steam game with known AppID
+      if (entry.storeId && /^\d+$/.test(String(entry.storeId))) {
+        const steamUserdataRoots = process.platform === 'win32'
+          ? ['C:\\Program Files (x86)\\Steam\\userdata', 'C:\\Program Files\\Steam\\userdata']
+          : [path.join(os.homedir(), '.local', 'share', 'Steam', 'userdata')];
+        for (const udRoot of steamUserdataRoots) {
+          if (!fs.existsSync(udRoot)) continue;
+          let uids = [];
+          try { uids = fs.readdirSync(udRoot, { withFileTypes: true }); } catch {}
+          for (const u of uids) {
+            if (!u.isDirectory() || !/^\d+$/.test(u.name)) continue;
+            const remoteDir = path.join(udRoot, u.name, String(entry.storeId), 'remote');
+            if (fs.existsSync(remoteDir)) {
+              const fp = fingerprintLocalSave(remoteDir);
+              if (fp.exists && fp.fileCount > 0) addCand(remoteDir, 'Steam Userdata en disco', 'disk');
+            }
+          }
+        }
+      }
 
       // 3. Server AI suggestions (optional; skipped cleanly if AI is disabled)
       let aiUsed = false;
@@ -6007,16 +6137,6 @@ const server = http.createServer(async (req, res) => {
       }
 
       // 4. Verify each candidate on real disk (Windows + Linux/Bazzite Proton compatdata)
-      const compatRoot = process.platform === 'linux' ? path.join(os.homedir(), '.local', 'share', 'Steam', 'steamapps', 'compatdata') : '';
-      let compatDirs = [];
-      if (compatRoot && fs.existsSync(compatRoot)) {
-        try {
-          compatDirs = fs.readdirSync(compatRoot, { withFileTypes: true })
-            .filter((d) => d.isDirectory())
-            .map((d) => path.join(compatRoot, d.name, 'pfx', 'drive_c', 'users', 'steamuser'))
-            .filter((p) => fs.existsSync(p));
-        } catch {}
-      }
 
       const verifyOnDisk = (rawPath) => {
         const direct = expandSavePath(rawPath, gameDir);
