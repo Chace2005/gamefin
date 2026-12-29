@@ -16,7 +16,7 @@ const AI_PROVIDERS = {
   gemini: {
     label: 'Google AI Studio / Gemini (Gratis)',
     baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai/',
-    model: 'gemini-2.5-flash-lite',
+    model: 'gemini-3.5-flash-lite',
   },
   groq: {
     label: 'Groq (OpenAI-compatible)',
@@ -26,7 +26,7 @@ const AI_PROVIDERS = {
   openrouter: {
     label: 'OpenRouter',
     baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'google/gemini-2.5-flash-lite',
+    model: 'google/gemini-3.5-flash-lite',
   },
   freellmapi: {
     label: 'FreeLLMAPI / Router local',
@@ -333,7 +333,7 @@ export default function SettingsModal({ onClose, onSaved }) {
                     type="text"
                     value={aiModel}
                     onChange={(e) => setAiModel(e.target.value)}
-                    placeholder="gemini-2.5-flash-lite"
+                    placeholder="gemini-3.5-flash-lite"
                     className="w-full px-3 py-2 rounded-lg bg-jf-bg border border-jf-border text-sm text-white font-mono"
                   />
                 </div>

@@ -52,7 +52,7 @@ function serializeSettings(userId = null) {
     ai_enabled: getSetting('ai_enabled', '0') === '1',
     ai_provider: getSetting('ai_provider', 'gemini'),
     ai_base_url: getSetting('ai_base_url', 'https://generativelanguage.googleapis.com/v1beta/openai/'),
-    ai_model: getSetting('ai_model', 'gemini-2.5-flash-lite'),
+    ai_model: getSetting('ai_model', 'gemini-3.5-flash-lite'),
     has_ai_key: Boolean(getSetting('ai_api_key', '').trim()),
     drive_enabled: drive.enabled,
     drive_prefer_restore: drive.preferDrive,

@@ -40,7 +40,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.17.2';
+const LAUNCHER_VERSION = '0.17.3';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1621,11 +1621,13 @@ const HTML_UI = `<!doctype html>
             <strong style="font-size:13px;color:var(--hyb-cyan)">💾 Partidas Guardadas (Auto-detección Proton / Steam / Windows)</strong>
             <div class="field-row" style="flex-wrap:wrap">
               <input id="optSavePathInput" type="text" placeholder="Ruta de saves (vacío = autodetección automática en Proton/Steam/PC)" />
+              <button id="optAiDetectSaveBtn" class="action-btn sec" onclick="detectSavePathsSmart()" title="Busca con IA + verifica qué rutas existen realmente en este equipo">✨ IA + Disco</button>
               <button class="action-btn sec" onclick="closeModals();runAction('save-push', optionGameId)">⬆ Subir save ahora</button>
               <button class="action-btn sec" onclick="closeModals();runAction('save-pull', optionGameId)">⬇ Bajar save</button>
               <button class="action-btn sec" onclick="toggleCloudSavesList()" title="Ver y restaurar versiones guardadas en la tablet o Google Drive">☁ Historial nube</button>
               <button class="action-btn sec" onclick="toggleLocalBackupsList()" title="Ver y restaurar los últimos 5 respaldos locales automáticos">🕒 Respaldos locales</button>
             </div>
+            <div id="optSmartSavesList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid #a855f7"></div>
             <div id="optCloudSavesList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-cyan)"></div>
             <div id="optLocalBackupsList" style="display:none;flex-direction:column;gap:6px;padding:8px;border-radius:10px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)"></div>
             <div style="display:flex;flex-direction:column;gap:5px;padding-top:4px">
@@ -3567,6 +3569,61 @@ const HTML_UI = `<!doctype html>
       }
       document.getElementById('optSaveMsg').textContent = '✓ Cambios guardados.';
       await loadGames();
+    }
+
+    async function detectSavePathsSmart() {
+      if (!optionGameId) return;
+      const box = document.getElementById('optSmartSavesList');
+      const btn = document.getElementById('optAiDetectSaveBtn');
+      if (!box) return;
+      box.style.display = 'flex';
+      box.innerHTML = '<span style="font-size:12px;color:#c084fc">✨ Escaneando disco local + consultando base/IA...</span>';
+      if (btn) btn.disabled = true;
+      try {
+        const res = await api('/launcher/api/games/' + optionGameId + '/detect-saves-smart', { method: 'POST' });
+        if (res.error) {
+          box.innerHTML = '<span style="font-size:12px;color:#f87171">✖ ' + escHtml(res.error) + '</span>';
+          return;
+        }
+        const items = res.suggestions || [];
+        if (!items.length) {
+          box.innerHTML = '<span style="font-size:12px;color:var(--hyb-muted)">No se encontraron rutas sugeridas ni en disco.' + (res.aiError ? ' (IA: ' + escHtml(res.aiError) + ')' : '') + '</span>';
+          return;
+        }
+        let html = '<div style="font-size:11px;color:#c084fc;display:flex;justify-content:space-between;align-items:center">' +
+          '<span>✨ Rutas detectadas (clic para aplicar y guardar):</span>' +
+          '<button class="action-btn sec" style="padding:2px 8px;font-size:11px" onclick="hideSmartSavesList()">✕</button>' +
+          '</div>';
+        items.forEach((s, idx) => {
+          const badge = s.existsOnDisk
+            ? '<span style="color:#34d399;font-weight:700">✅ ENCONTRADA (' + s.fileCount + ' arch. • ' + fmtBytes(s.totalBytes || 0) + ')</span>'
+            : '<span style="color:#c084fc">' + (s.source === 'ai' ? '✨ IA' : '📚 Base') + '</span>';
+          html += '<button class="action-btn sec" style="text-align:left;justify-content:flex-start;flex-direction:column;align-items:flex-start;gap:2px;padding:7px 10px" data-save-idx="' + idx + '" onclick="applySmartSavePath(' + idx + ')">' +
+            '<div style="font-size:11px;display:flex;gap:8px;align-items:center">' + badge + (s.label ? '<span style="color:var(--hyb-muted)">' + escHtml(s.label) + '</span>' : '') + '</div>' +
+            '<div style="font-family:monospace;font-size:11px;word-break:break-all">' + escHtml(s.path) + '</div>' +
+            '</button>';
+        });
+        window._smartSaveSuggestions = items;
+        box.innerHTML = html;
+      } catch (e) {
+        box.innerHTML = '<span style="font-size:12px;color:#f87171">✖ Error: ' + escHtml(e.message || e) + '</span>';
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    }
+
+    function hideSmartSavesList() {
+      const box = document.getElementById('optSmartSavesList');
+      if (box) box.style.display = 'none';
+    }
+
+    async function applySmartSavePath(idx) {
+      const s = (window._smartSaveSuggestions || [])[idx];
+      if (!s || !s.path) return;
+      const spEl = document.getElementById('optSavePathInput');
+      if (spEl) spEl.value = s.path;
+      hideSmartSavesList();
+      await saveLauncherGameMeta();
     }
 
     let collectionFilter = 'all';
@@ -5875,6 +5932,126 @@ const server = http.createServer(async (req, res) => {
         return await loadDriveFallbackResponse();
       }
     }
+    if (url.pathname.startsWith('/launcher/api/games/') && url.pathname.endsWith('/detect-saves-smart') && req.method === 'POST') {
+      const id = url.pathname.replace('/launcher/api/games/', '').replace('/detect-saves-smart', '').replace(/\/+$/, '');
+      const cfg = readJson(CONFIG_PATH, {});
+      const route = await resolveActiveServer(cfg);
+      if (!route.url) return json({ error: 'Servidor no configurado.' }, 400);
+      const reg = readJson(getActiveRegistryPath(), {});
+      const entry = reg[String(id)] || {};
+      const gameDir = entry.dir && fs.existsSync(entry.dir) ? entry.dir : '';
+
+      const candidates = [];
+      const seen = new Set();
+      const addCand = (rawPath, label, source) => {
+        const clean = String(rawPath || '').trim();
+        if (!clean) return;
+        const key = clean.toLowerCase().replace(/[\\/]+/g, '/').replace(/\/+$/, '');
+        if (seen.has(key)) return;
+        seen.add(key);
+        candidates.push({ path: clean, label: label || '', source: source || 'database' });
+      };
+
+      // 1. Scan inside installed game folder (depth <= 4) for real save directories (portable %GAME_DIR%/...)
+      if (gameDir) {
+        const SAVE_DIR_RE = /^(savegames?|saves?|savedata|userdata|profile|profiles)$/i;
+        const SKIP_DIR_RE = /^(_commonredist|redist|directx|vcredist|logs?|crashes?|crashreports?|shadercache|cache|1realtime|2hourly|3daily|backups?|autobackups?|\..*)$/i;
+        const scanLocalSaves = (dir, depth = 0) => {
+          if (depth > 4) return;
+          let ents = [];
+          try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const ent of ents) {
+            if (!ent.isDirectory() || SKIP_DIR_RE.test(ent.name)) continue;
+            const full = path.join(dir, ent.name);
+            if (SAVE_DIR_RE.test(ent.name)) {
+              const fp = fingerprintLocalSave(full);
+              if (fp.exists && fp.fileCount > 0) {
+                const rel = path.relative(gameDir, full).replace(/\\/g, '/');
+                addCand(`%GAME_DIR%/${rel}`, 'Carpeta local del juego', 'disk');
+              }
+            }
+            scanLocalSaves(full, depth + 1);
+          }
+        };
+        scanLocalSaves(gameDir, 0);
+      }
+
+      // 2. Server DB suggestions
+      try {
+        const sr = await fetch(`${route.url}/api/games/${encodeURIComponent(id)}/detect-save-path`, { signal: AbortSignal.timeout(8000) });
+        const sd = await sr.json().catch(() => ({}));
+        for (const s of (sd.suggestions || [])) addCand(s.path, s.label || s.notes || '', s.source || 'database');
+      } catch {}
+
+      // 3. Server AI suggestions (optional; skipped cleanly if AI is disabled)
+      let aiUsed = false;
+      let aiError = '';
+      try {
+        const osLabel = process.platform === 'win32' ? 'Windows' : 'Linux/Bazzite (Proton/Wine)';
+        const ar = await fetch(`${route.url}/api/games/${encodeURIComponent(id)}/ai/suggest-saves`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ os: osLabel }),
+          signal: AbortSignal.timeout(25000),
+        });
+        const ad = await ar.json().catch(() => ({}));
+        if (ar.ok && Array.isArray(ad.suggestions)) {
+          aiUsed = true;
+          for (const s of ad.suggestions) addCand(s.path, s.notes || s.label || '', 'ai');
+        } else if (ad.error) {
+          aiError = ad.error;
+        }
+      } catch (err) {
+        aiError = err.message || '';
+      }
+
+      // 4. Verify each candidate on real disk (Windows + Linux/Bazzite Proton compatdata)
+      const compatRoot = process.platform === 'linux' ? path.join(os.homedir(), '.local', 'share', 'Steam', 'steamapps', 'compatdata') : '';
+      let compatDirs = [];
+      if (compatRoot && fs.existsSync(compatRoot)) {
+        try {
+          compatDirs = fs.readdirSync(compatRoot, { withFileTypes: true })
+            .filter((d) => d.isDirectory())
+            .map((d) => path.join(compatRoot, d.name, 'pfx', 'drive_c', 'users', 'steamuser'))
+            .filter((p) => fs.existsSync(p));
+        } catch {}
+      }
+
+      const verifyOnDisk = (rawPath) => {
+        const direct = expandSavePath(rawPath, gameDir);
+        if (direct && !/%[A-Za-z_]+%/.test(direct) && fs.existsSync(direct)) {
+          const fp = fingerprintLocalSave(direct);
+          return { existsOnDisk: true, resolvedPath: direct, fileCount: fp.fileCount, totalBytes: fp.totalBytes };
+        }
+        // On Linux/Bazzite, also test Windows env templates inside Proton compatdata prefixes
+        if (compatDirs.length && /%(APPDATA|LOCALAPPDATA|USERPROFILE|DOCUMENTS)%/i.test(rawPath)) {
+          let relSub = rawPath
+            .replace(/^%APPDATA%[\\/]?/i, 'AppData/Roaming/')
+            .replace(/^%LOCALAPPDATA%[\\/]?/i, 'AppData/Local/')
+            .replace(/^%DOCUMENTS%[\\/]?/i, 'Documents/')
+            .replace(/^%USERPROFILE%[\\/]?/i, '')
+            .replace(/\\/g, '/');
+          for (const su of compatDirs) {
+            const p = path.join(su, relSub);
+            if (fs.existsSync(p)) {
+              const fp = fingerprintLocalSave(p);
+              if (fp.fileCount > 0) {
+                return { existsOnDisk: true, resolvedPath: p, fileCount: fp.fileCount, totalBytes: fp.totalBytes };
+              }
+            }
+          }
+        }
+        return { existsOnDisk: false, resolvedPath: direct, fileCount: 0, totalBytes: 0 };
+      };
+
+      const verified = candidates.map((c) => ({ ...c, ...verifyOnDisk(c.path) }));
+      verified.sort((a, b) => {
+        if (a.existsOnDisk !== b.existsOnDisk) return a.existsOnDisk ? -1 : 1;
+        if (a.fileCount !== b.fileCount) return b.fileCount - a.fileCount;
+        return 0;
+      });
+      return json({ suggestions: verified.slice(0, 12), aiUsed, aiError });
+    }
     if (url.pathname.startsWith('/launcher/api/games/') && req.method === 'PATCH') {
       const id = url.pathname.split('/').pop();
       const body = await readBody(req);
@@ -5887,7 +6064,15 @@ const server = http.createServer(async (req, res) => {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(8000),
       });
-      return json(await r.json(), r.status);
+      const respJson = await r.json().catch(() => ({}));
+      if (r.ok && body.save_path_hint !== undefined) {
+        const reg = readJson(getActiveRegistryPath(), {});
+        if (reg[String(id)]) {
+          reg[String(id)].savePath = String(body.save_path_hint || '').trim();
+          writeJson(getActiveRegistryPath(), reg);
+        }
+      }
+      return json(respJson, r.status);
     }
     if (url.pathname === '/launcher/api/metadata/search') {
       const cfg = readJson(CONFIG_PATH, {});
@@ -6126,7 +6311,7 @@ const server = http.createServer(async (req, res) => {
         const r = await fetch(`${cfg.server}/api/games/${id}/saves`, { signal: AbortSignal.timeout(4000) });
         const data = await r.json();
         const latest = (data.saves || [])[0] || null;
-        const rawPath = entry.savePath || data.game?.save_path_hint || '';
+        const rawPath = data.game?.save_path_hint || entry.savePath || '';
         const localPath = expandSavePath(rawPath, entry.dir || '');
         if (!localPath || /%[A-Za-z_]+%/.test(localPath)) return json({ hasConflict: false, reason: 'no_save_path' });
         return json(detectSaveConflict(id, localPath, latest));

@@ -7,7 +7,7 @@ import java.net.URL
 
 object AiAssistant {
     const val DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai/"
-    const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
+    const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
 
     data class AiConfig(
         val enabled: Boolean,

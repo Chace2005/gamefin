@@ -2,7 +2,7 @@ import { getSetting } from './db.js';
 import { normalizeGenresList } from './scanner.js';
 
 export const DEFAULT_AI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta/openai/';
-export const DEFAULT_AI_MODEL = 'gemini-2.5-flash-lite';
+export const DEFAULT_AI_MODEL = 'gemini-3.5-flash-lite';
 
 export function getAiConfig() {
   return {
