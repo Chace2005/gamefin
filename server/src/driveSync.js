@@ -51,9 +51,10 @@ export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotNam
   if (!cfg.enabled) return null;
 
   const fileBytes = fs.readFileSync(filePath);
+  const largeSave = fileBytes.length > 20 * 1024 * 1024;
 
-  // Mode 1: Google Apps Script Bridge
-  if (cfg.bridgeUrl) {
+  // Mode 1: Google Apps Script Bridge (only for saves <= 20 MB due to Apps Script 50 MB POST limit)
+  if (cfg.bridgeUrl && !largeSave) {
     const res = await fetch(cfg.bridgeUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -67,7 +68,7 @@ export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotNam
         sha256,
         contentBase64: fileBytes.toString('base64'),
       }),
-      signal: AbortSignal.timeout(60000),
+      signal: AbortSignal.timeout(90000),
     });
 
     const data = await res.json().catch(() => ({}));
@@ -80,11 +81,23 @@ export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotNam
     };
   }
 
-  // Mode 2: Direct Google Drive REST API v3 multipart upload
-  if (cfg.oauthToken) {
+  // Mode 2: Direct Google Drive REST API v3 multipart upload (OAuth token or Bridge action=token for large saves)
+  const directToken = cfg.bridgeUrl
+    ? await getFreshDriveAccessToken(getDb(), userId)
+    : cfg.oauthToken;
+  if (directToken) {
+    const safeGame = String(gameTitle || 'Game').replace(/[\\/:*?"<>|]/g, '_').trim() || 'Game';
+    let targetFolderId = cfg.folderId || '';
+    if (targetFolderId && cfg.bridgeUrl) {
+      try {
+        targetFolderId = await ensureDriveSubfolderPath(directToken, targetFolderId, safeGame);
+      } catch {
+        // fallback to root folder
+      }
+    }
     const metadata = {
-      name: `${gameTitle}_${slotName}_${fileName}`,
-      ...(cfg.folderId ? { parents: [cfg.folderId] } : {}),
+      name: cfg.bridgeUrl ? `${slotName}_${fileName}` : `${gameTitle}_${slotName}_${fileName}`,
+      ...(targetFolderId ? { parents: [targetFolderId] } : {}),
     };
 
     const boundary = `gamefin_${Date.now()}`;
@@ -107,11 +120,11 @@ export async function uploadSaveToDrive({ filePath, fileName, gameTitle, slotNam
       {
         method: 'POST',
         headers: {
-          Authorization: `Bearer ${cfg.oauthToken}`,
+          Authorization: `Bearer ${directToken}`,
           'Content-Type': `multipart/related; boundary=${boundary}`,
         },
         body,
-        signal: AbortSignal.timeout(60000),
+        signal: AbortSignal.timeout(180000),
       }
     );
     const data = await res.json().catch(() => ({}));

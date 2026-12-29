@@ -120,9 +120,10 @@ object DriveSyncManager {
     ): Pair<String, String>? {
         val cfg = getConfig(db, userId)
         if (!cfg.enabled) return null
-        val bytes = file.readBytes()
+        val largeSave = file.length() > 20L * 1024L * 1024L
 
-        if (cfg.bridgeUrl.isNotEmpty()) {
+        if (cfg.bridgeUrl.isNotEmpty() && !largeSave) {
+            val bytes = file.readBytes()
             val payload = JSONObject().apply {
                 put("action", "upload")
                 put("secret", cfg.bridgeSecret)
@@ -145,26 +146,39 @@ object DriveSyncManager {
             return json.optString("fileId", "") to json.optString("webViewLink", "")
         }
 
-        if (cfg.oauthToken.isNotEmpty()) {
+        val directToken = when {
+            cfg.bridgeUrl.isNotEmpty() -> getFreshAccessToken(db, userId)
+            cfg.oauthToken.isNotEmpty() -> cfg.oauthToken
+            else -> ""
+        }
+        if (directToken.isNotEmpty()) {
+            val safeGame = gameTitle.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim().ifBlank { "Game" }
+            val targetFolderId = if (cfg.folderId.isNotEmpty() && cfg.bridgeUrl.isNotEmpty()) {
+                runCatching { ensureSubfolderPath(directToken, cfg.folderId, safeGame) }.getOrDefault(cfg.folderId)
+            } else {
+                cfg.folderId
+            }
+            val uploadName = if (cfg.bridgeUrl.isNotEmpty()) "${slotName}_$fileName" else "${gameTitle}_${slotName}_$fileName"
             val boundary = "gamefin_${System.currentTimeMillis()}"
             val meta = JSONObject().apply {
-                put("name", "${gameTitle}_${slotName}_$fileName")
-                if (cfg.folderId.isNotEmpty()) put("parents", org.json.JSONArray().put(cfg.folderId))
+                put("name", uploadName)
+                if (targetFolderId.isNotEmpty()) put("parents", org.json.JSONArray().put(targetFolderId))
             }.toString()
 
             val conn = URL("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink")
                 .openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
             conn.doOutput = true
-            conn.connectTimeout = 15000
-            conn.readTimeout = 60000
-            conn.setRequestProperty("Authorization", "Bearer ${cfg.oauthToken}")
+            conn.setChunkedStreamingMode(256 * 1024)
+            conn.connectTimeout = 20000
+            conn.readTimeout = 180000
+            conn.setRequestProperty("Authorization", "Bearer $directToken")
             conn.setRequestProperty("Content-Type", "multipart/related; boundary=$boundary")
 
             conn.outputStream.use { out ->
                 out.write("--$boundary\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n$meta\r\n".toByteArray())
                 out.write("--$boundary\r\nContent-Type: application/octet-stream\r\n\r\n".toByteArray())
-                out.write(bytes)
+                file.inputStream().use { it.copyTo(out, 256 * 1024) }
                 out.write("\r\n--$boundary--".toByteArray())
             }
 

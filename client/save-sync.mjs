@@ -29,7 +29,7 @@ export function recordSyncedSave(gameId, { saveId, localHash, syncedAt = new Dat
 }
 
 const MACHINE_CONFIG_DIR_RE =
-  /(^|\/)(logs?|crashes?|crashreports?|shadercache|pipelinecache|cache|temp|tmp|config\/windows(?:noeditor)?|config\/linux|saved\/logs|saved\/crashes)(\/|$)/i;
+  /(^|\/)(logs?|crashes?|crashreports?|shadercache|pipelinecache|cache|temp|tmp|config\/windows(?:noeditor)?|config\/linux|saved\/logs|saved\/crashes|1realtime|2hourly|3daily|backups?|autobackups?)(\/|$)/i;
 
 const MACHINE_CONFIG_FILE_RE = new RegExp(
   '^(' +

@@ -859,35 +859,92 @@ async function pushSave(gameId, resolvedSource, { slotName, deviceName, notes })
     res = await fetch(`${SERVER}/api/games/${gameId}/saves`, {
       method: 'POST',
       body: formData,
-      signal: AbortSignal.timeout(25000),
+      signal: AbortSignal.timeout(180000),
     });
   } catch (netErr) {
-    // Tablet offline -> Fallback directly to Google Drive Apps Script bridge if configured
+    // Tablet offline -> Fallback directly to Google Drive if configured
     const fb = loadDriveFallbackConfig();
     const cachedGame = loadCachedGame(gameId);
     if (fb && fb.bridgeUrl) {
       console.log('☁️ Tablet sin conexión — subiendo partida directo a tu Google Drive (Modo Respaldo)...');
       try {
-        const upRes = await fetch(fb.bridgeUrl, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            action: 'upload',
-            secret: fb.bridgeSecret || '',
-            folderId: fb.folderId || '',
-            gameTitle: cachedGame?.title || `Game_${gameId}`,
-            slotName,
-            fileName,
-            sha256: '',
-            contentBase64: fileBuffer.toString('base64'),
-          }),
-          signal: AbortSignal.timeout(60000),
-        });
-        const upData = await upRes.json().catch(() => ({}));
-        if (cleanupTemp) fs.unlinkSync(uploadPath);
-        if (!upRes.ok || upData.error) {
-          throw new Error(upData.error || `Drive Bridge HTTP ${upRes.status}`);
+        let upData = {};
+        const gameTitle = cachedGame?.title || `Game_${gameId}`;
+        if (fileBuffer.length > 20 * 1024 * 1024) {
+          // > 20 MB: Apps Script doPost has a 50 MB limit (~35 MB raw before base64) -> use direct Drive API via action=token
+          const sep = fb.bridgeUrl.includes('?') ? '&' : '?';
+          const tokUrl = `${fb.bridgeUrl}${sep}action=token&secret=${encodeURIComponent(fb.bridgeSecret || '')}`;
+          const tokRes = await fetch(tokUrl, { signal: AbortSignal.timeout(20000) });
+          const tokJson = await tokRes.json().catch(() => ({}));
+          if (!tokRes.ok || !tokJson.accessToken) {
+            throw new Error(tokJson.error || `No se pudo obtener token Drive (HTTP ${tokRes.status})`);
+          }
+          const token = tokJson.accessToken;
+          let parentId = fb.folderId || '';
+          if (parentId) {
+            const safeGame = gameTitle.replace(/[\\/:*?"<>|]/g, '_').trim() || `Game_${gameId}`;
+            const q = `'${parentId}' in parents and name = '${safeGame.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false`;
+            const lsRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id)&pageSize=1`, {
+              headers: { Authorization: `Bearer ${token}` },
+              signal: AbortSignal.timeout(15000),
+            });
+            const lsJson = await lsRes.json().catch(() => ({}));
+            if (lsJson.files?.[0]?.id) {
+              parentId = lsJson.files[0].id;
+            } else {
+              const mkRes = await fetch('https://www.googleapis.com/drive/v3/files?fields=id', {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+                body: JSON.stringify({ name: safeGame, mimeType: 'application/vnd.google-apps.folder', parents: [parentId] }),
+                signal: AbortSignal.timeout(15000),
+              });
+              const mkJson = await mkRes.json().catch(() => ({}));
+              if (mkJson.id) parentId = mkJson.id;
+            }
+          }
+          const boundary = `gamefin_${Date.now()}`;
+          const meta = {
+            name: `${slotName}_${fileName}`,
+            ...(parentId ? { parents: [parentId] } : {}),
+          };
+          const body = Buffer.concat([
+            Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n`, 'utf8'),
+            fileBuffer,
+            Buffer.from(`\r\n--${boundary}--`, 'utf8'),
+          ]);
+          const dRes = await fetch('https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,webViewLink', {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': `multipart/related; boundary=${boundary}` },
+            body,
+            signal: AbortSignal.timeout(180000),
+          });
+          const dJson = await dRes.json().catch(() => ({}));
+          if (!dRes.ok || !dJson.id) {
+            throw new Error(dJson.error?.message || `Google Drive API HTTP ${dRes.status}`);
+          }
+          upData = { fileId: dJson.id, webViewLink: dJson.webViewLink || '' };
+        } else {
+          const upRes = await fetch(fb.bridgeUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action: 'upload',
+              secret: fb.bridgeSecret || '',
+              folderId: fb.folderId || '',
+              gameTitle,
+              slotName,
+              fileName,
+              sha256: '',
+              contentBase64: fileBuffer.toString('base64'),
+            }),
+            signal: AbortSignal.timeout(90000),
+          });
+          upData = await upRes.json().catch(() => ({}));
+          if (!upRes.ok || upData.error) {
+            throw new Error(upData.error || `Drive Bridge HTTP ${upRes.status}`);
+          }
         }
+        if (cleanupTemp) fs.unlinkSync(uploadPath);
         console.log('✓ Partida guardada directo en Google Drive (Modo Respaldo).');
         try {
           const fp = fingerprintLocalSave(resolvedSource);
