@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -41,7 +42,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.17.6';
+const LAUNCHER_VERSION = '0.18.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -288,25 +289,25 @@ const HTML_UI = `<!doctype html>
       transition: background 240ms ease, color 240ms ease;
     }
 
-    /* Ambient blurred backdrop (smooth crossfade + subtle scale on cover change) */
-    #ambientBg {
+    /* Double-layer GPU ambient backdrop (true crossfade + subtle parallax) */
+    .ambient-bg {
       position: fixed;
-      inset: -44px;
+      inset: -48px;
       background-position: center;
       background-size: cover;
-      filter: blur(48px) saturate(1.22);
-      opacity: 0.28;
-      transform: scale(1.04);
-      transition: opacity 420ms cubic-bezier(.22,1,.36,1), transform 700ms cubic-bezier(.22,1,.36,1);
+      filter: blur(40px) saturate(1.25);
+      opacity: 0;
+      transform: translate3d(var(--bg-px, 0px), 0, 0) scale(1.08);
+      transition: opacity 520ms cubic-bezier(.22,1,.36,1), transform 780ms cubic-bezier(.22,1,.36,1);
       pointer-events: none;
       z-index: 0;
       will-change: opacity, transform;
     }
-    #ambientBg.switching {
-      opacity: 0.08;
-      transform: scale(1.1);
+    .ambient-bg.active {
+      opacity: 0.30;
+      transform: translate3d(var(--bg-px, 0px), 0, 0) scale(1.03);
     }
-    html[data-theme="light"] #ambientBg { opacity: 0.14; }
+    html[data-theme="light"] .ambient-bg.active { opacity: 0.14; }
 
     #ambientScrim {
       position: fixed;
@@ -1064,7 +1065,8 @@ const HTML_UI = `<!doctype html>
   </style>
 </head>
 <body>
-  <div id="ambientBg"></div>
+  <div id="ambientBgA" class="ambient-bg active"></div>
+  <div id="ambientBgB" class="ambient-bg"></div>
   <div id="ambientScrim"></div>
 
   <div id="home">
@@ -1514,6 +1516,7 @@ const HTML_UI = `<!doctype html>
         <div class="dl-progress-track">
           <div id="taskProgressFill" class="dl-progress-fill" style="width:0%"></div>
         </div>
+        <div id="taskSaveSuggestBox" style="display:none;padding:10px 12px;border-radius:10px;background:rgba(168,85,247,0.14);border:1px solid #a855f7;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"></div>
         <pre id="taskLog" class="console">Esperando acciones...</pre>
       </div>
     </div>
@@ -1804,7 +1807,21 @@ const HTML_UI = `<!doctype html>
     function coverUrlOf(g) {
       if (!g?.effective_cover_url) return '';
       const base = state.activeServer || state.server || state.tailscaleServer || '';
-      return g.effective_cover_url.startsWith('http') ? g.effective_cover_url : base + g.effective_cover_url;
+      const raw = g.effective_cover_url.startsWith('http') ? g.effective_cover_url : base + g.effective_cover_url;
+      if (!raw || raw.startsWith('data:')) return raw;
+      return '/launcher/api/cover-cache?url=' + encodeURIComponent(raw);
+    }
+
+    function pulseGamepad(duration = 20, weak = 0.08, strong = 0.02) {
+      try {
+        const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+        for (const p of pads) {
+          const act = p && p.vibrationActuator;
+          if (act && typeof act.playEffect === 'function') {
+            act.playEffect('dual-rumble', { startDelay: 0, duration, weakMagnitude: weak, strongMagnitude: strong }).catch(() => {});
+          }
+        }
+      } catch {}
     }
 
     async function init() {
@@ -2683,18 +2700,24 @@ const HTML_UI = `<!doctype html>
         }
       }
 
-      // Smooth ambient backdrop crossfade
+      // True double-layer GPU ambient backdrop crossfade + subtle parallax
       const bgCover = coverUrlOf(active);
-      if (bgCover !== lastBgUrl) {
-        lastBgUrl = bgCover;
-        const bgEl = document.getElementById('ambientBg');
-        if (bgEl) {
-          bgEl.classList.add('switching');
-          clearTimeout(bgTimer);
-          bgTimer = setTimeout(() => {
-            bgEl.style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
-            requestAnimationFrame(() => bgEl.classList.remove('switching'));
-          }, 120);
+      const pxShift = Math.max(-24, Math.min(24, (state.selectedIndex - Math.floor(state.games.length / 2)) * -4));
+      const bgA = document.getElementById('ambientBgA');
+      const bgB = document.getElementById('ambientBgB');
+      if (bgA && bgB) {
+        bgA.style.setProperty('--bg-px', pxShift + 'px');
+        bgB.style.setProperty('--bg-px', pxShift + 'px');
+        if (bgCover !== lastBgUrl) {
+          lastBgUrl = bgCover;
+          window._bgLayerToggle = !window._bgLayerToggle;
+          const nextEl = window._bgLayerToggle ? bgB : bgA;
+          const prevEl = window._bgLayerToggle ? bgA : bgB;
+          nextEl.style.backgroundImage = bgCover ? \`url("\${bgCover}")\` : 'none';
+          requestAnimationFrame(() => {
+            nextEl.classList.add('active');
+            prevEl.classList.remove('active');
+          });
         }
       }
 
@@ -2713,7 +2736,10 @@ const HTML_UI = `<!doctype html>
       if (!state.games.length) return;
       const clamped = Math.max(0, Math.min(state.games.length - 1, idx));
       const changed = clamped !== state.selectedIndex;
-      if (changed) playTone(420, 0.035, 0.04);
+      if (changed) {
+        playTone(420, 0.035, 0.04);
+        pulseGamepad(18, 0.08, 0.02);
+      }
       state.selectedIndex = clamped;
       const row = document.getElementById('carousel');
       if (row && row.querySelectorAll('.tile').length === state.games.length) {
@@ -3117,8 +3143,12 @@ const HTML_UI = `<!doctype html>
       if (cBtn) cBtn.style.display = isDlActive ? 'inline-flex' : 'none';
       renderDownloadBanner();
       renderCarousel();
-      if (res.task.status === 'running') setTimeout(pollTask, 650);
-      else if (res.task.status === 'done') {
+      if (res.task.status === 'running') {
+        const sbox = document.getElementById('taskSaveSuggestBox');
+        if (sbox) sbox.style.display = 'none';
+        setTimeout(pollTask, 650);
+      } else if (res.task.status === 'done') {
+        pulseGamepad(75, 0.28, 0.14);
         if (res.task.type === 'self-update') {
           document.getElementById('taskStatus').textContent = '🔄 Reiniciando GameFin Duo con la nueva versión...';
           const waitForRestart = async (tries = 0) => {
@@ -3133,7 +3163,46 @@ const HTML_UI = `<!doctype html>
           return;
         }
         await loadGames();
+        if (res.task.type === 'play' && res.task.gameId) {
+          const played = (state.allGames || []).find((g) => String(g.id) === String(res.task.gameId));
+          const hasHint = Boolean(played && played.save_path_hint && played.save_path_hint.trim());
+          if (!hasHint) {
+            checkPostSessionSave(res.task.gameId);
+          }
+        }
       }
+    }
+
+    async function checkPostSessionSave(gameId) {
+      const sbox = document.getElementById('taskSaveSuggestBox');
+      if (!sbox) return;
+      try {
+        const det = await api('/launcher/api/games/' + gameId + '/detect-saves-smart', { method: 'POST' });
+        const best = (det.suggestions || []).find((s) => s.existsOnDisk && s.fileCount > 0);
+        if (!best) return;
+        window._postSessionSave = { gameId, path: best.path };
+        sbox.style.display = 'flex';
+        sbox.innerHTML =
+          '<div style="display:flex;flex-direction:column;gap:2px;min-width:0">' +
+          '<strong style="font-size:12px;color:#34d399">✨ Partida detectada al cerrar el juego (' + best.fileCount + ' arch. • ' + fmtBytes(best.totalBytes || 0) + ')</strong>' +
+          '<span style="font-family:monospace;font-size:11px;word-break:break-all;color:var(--hyb-text)">' + escHtml(best.path) + '</span>' +
+          '</div>' +
+          '<button class="action-btn" style="padding:7px 12px;font-size:12px" onclick="applyPostSessionSave()">💾 Guardar ruta y subir</button>';
+      } catch {}
+    }
+
+    async function applyPostSessionSave() {
+      const ps = window._postSessionSave;
+      if (!ps || !ps.gameId || !ps.path) return;
+      const sbox = document.getElementById('taskSaveSuggestBox');
+      if (sbox) sbox.style.display = 'none';
+      await api('/launcher/api/games/' + ps.gameId, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ save_path_hint: ps.path }),
+      });
+      await loadGames();
+      runAction('save-push', ps.gameId);
     }
 
     // Right-click / Options & SteamGridDB Cover Editor
@@ -5148,7 +5217,7 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
       throw new Error(`No se pudo iniciar subida a Google Drive (HTTP ${initRes.status}): ${errTxt.slice(0, 160)}`);
     }
     task.logs.push(`🚀 Subiendo ${filename} (${fmtBytesNode(totalBytes)}) directo a Google Drive...`);
-    await new Promise((resolve, reject) => {
+    const uploadedBody = await new Promise((resolve, reject) => {
       const u = new URL(sessionUrl);
       const reqOut = https.request(
         u,
@@ -5190,6 +5259,36 @@ async function uploadFileResumableToServer(resolvedZip, libraryId, task, pctBase
       rs.on('error', (err) => { reqOut.destroy(err); reject(err); });
       rs.pipe(reqOut);
     });
+    // Move older .zip versions of the same game in this Drive folder to Trash (recoverable for 30 days)
+    try {
+      const newFileId = (() => { try { return JSON.parse(uploadedBody || '{}').id || ''; } catch { return ''; } })();
+      const normZipBase = (n) => String(n || '')
+        .replace(/\.zip$/i, '')
+        .replace(/\[[^\]]*\]|\([^)]*\)/g, ' ')
+        .replace(/\bv?\d+(?:\.\d+){1,3}\b/gi, ' ')
+        .toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+      const myBase = normZipBase(filename);
+      if (newFileId && myBase.length >= 3) {
+        const q = `'${tokData.folder_id}' in parents and trashed = false`;
+        const lsRes = await fetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&fields=files(id,name)&pageSize=200`, {
+          headers: { Authorization: `Bearer ${tokData.access_token}` },
+          signal: AbortSignal.timeout(15000),
+        });
+        const lsJson = await lsRes.json().catch(() => ({}));
+        for (const f of (lsJson.files || [])) {
+          if (!f.id || f.id === newFileId || !/\.zip$/i.test(f.name || '')) continue;
+          if (normZipBase(f.name) === myBase) {
+            const trRes = await fetch(`https://www.googleapis.com/drive/v3/files/${encodeURIComponent(f.id)}`, {
+              method: 'PATCH',
+              headers: { Authorization: `Bearer ${tokData.access_token}`, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ trashed: true }),
+              signal: AbortSignal.timeout(12000),
+            });
+            if (trRes.ok) task.logs.push(`🗑️ Versión anterior movida a la Papelera de Drive: ${f.name}`);
+          }
+        }
+      }
+    } catch {}
     try {
       task.logs.push('🔄 Escaneando biblioteca de Google Drive en GameFin...');
       await fetch(`${route.url}/api/libraries/${encodeURIComponent(String(libraryId))}/scan`, {
@@ -5506,6 +5605,50 @@ const server = http.createServer(async (req, res) => {
         emulators: readJson(EMULATORS_PATH, {}),
         activeUser: getActiveProfileFromConfig(),
       });
+    }
+    if (url.pathname === '/launcher/api/cover-cache' && req.method === 'GET') {
+      const targetUrl = String(url.searchParams.get('url') || '').trim();
+      if (!/^https?:\/\//i.test(targetUrl)) {
+        res.writeHead(400);
+        res.end();
+        return;
+      }
+      const cacheDir = path.join(STATE_DIR, 'covers');
+      const key = crypto.createHash('sha1').update(targetUrl).digest('hex');
+      const dataFile = path.join(cacheDir, `${key}.img`);
+      const ctFile = path.join(cacheDir, `${key}.ct`);
+      try {
+        if (fs.existsSync(dataFile)) {
+          const ct = fs.existsSync(ctFile) ? fs.readFileSync(ctFile, 'utf8').trim() : 'image/jpeg';
+          res.writeHead(200, { 'Content-Type': ct || 'image/jpeg', 'Cache-Control': 'public, max-age=86400' });
+          fs.createReadStream(dataFile).pipe(res);
+          return;
+        }
+        const cfg = readJson(CONFIG_PATH, {});
+        const hdrs = {};
+        if (cfg.lanPin) hdrs['X-GameFin-Pin'] = String(cfg.lanPin);
+        const r = await fetch(targetUrl, { headers: hdrs, signal: AbortSignal.timeout(8000) });
+        if (!r.ok) {
+          res.writeHead(r.status);
+          res.end();
+          return;
+        }
+        const ct = r.headers.get('content-type') || 'image/jpeg';
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 0 && buf.length < 15 * 1024 * 1024 && ct.startsWith('image/')) {
+          try {
+            fs.mkdirSync(cacheDir, { recursive: true });
+            fs.writeFileSync(dataFile, buf);
+            fs.writeFileSync(ctFile, ct, 'utf8');
+          } catch {}
+        }
+        res.writeHead(200, { 'Content-Type': ct, 'Cache-Control': 'public, max-age=86400' });
+        res.end(buf);
+      } catch {
+        res.writeHead(502);
+        res.end();
+      }
+      return;
     }
     if (url.pathname === '/launcher/api/profiles' && req.method === 'GET') {
       const cfg = readJson(CONFIG_PATH, {});
