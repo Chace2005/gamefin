@@ -41,7 +41,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.17.5';
+const LAUNCHER_VERSION = '0.17.6';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -6027,7 +6027,7 @@ const server = http.createServer(async (req, res) => {
         return null;
       };
 
-      const SKIP_ROOT_DIRS = /^(microsoft|windows|google|temp|cache|crashdumps|nvidia|amd|intel|programs|discord|spotify|vscode|code|jetbrains|npm|node_modules|pip|python|opera|mozilla|brave|edge|chrome|adobe|steam|epicgameslauncher|gamefin|d3dscache|squirreltemp|packages)$/i;
+      const SKIP_ROOT_DIRS = /^(windows|windowsapps|google|temp|cache|crashdumps|nvidia|amd|intel|programs|discord|spotify|vscode|code|jetbrains|npm|node_modules|pip|python|opera|mozilla|brave|edge|chrome|adobe|steam|epicgameslauncher|gamefin|d3dscache|squirreltemp|packages|onedrive|teams|office|tokenbroker|vault|credentials|crypto|protect|internet explorer|media player|systemcertificates)$/i;
       const scanFuzzyRoot = (rootDir, prefixVar) => {
         if (!rootDir || !fs.existsSync(rootDir)) return;
         let ents = [];
@@ -6058,11 +6058,11 @@ const server = http.createServer(async (req, res) => {
             }
             continue;
           }
-          // Check 1 level deeper for publisher folders (e.g. "The Coalition/GearsOfWarEDay", "FromSoftware/...")
+          // Check 1 level deeper for publisher folders (e.g. "Microsoft/Gears of War E-Day", "The Coalition/...", "FromSoftware/...")
           let subEnts = [];
           try { subEnts = fs.readdirSync(full, { withFileTypes: true }); } catch {}
           for (const sub of subEnts) {
-            if (!sub.isDirectory() || sub.name.startsWith('.')) continue;
+            if (!sub.isDirectory() || sub.name.startsWith('.') || SKIP_ROOT_DIRS.test(sub.name)) continue;
             if (fuzzyMatchName(sub.name)) {
               const hit = drillSaveSubdir(path.join(full, sub.name));
               if (hit) {
@@ -6092,6 +6092,73 @@ const server = http.createServer(async (req, res) => {
             scanFuzzyRoot(path.join(su, 'Saved Games'), '%USERPROFILE%/Saved Games');
           }
         }
+      }
+
+      // 2.6 Recent save-file scan (last 24h, depth <= 5) — catches games with studio/codename folders (like PowerShell LastWriteTime check)
+      const RECENT_CUTOFF_MS = Date.now() - 24 * 60 * 60 * 1000;
+      const RECENT_FILE_RE = /\.(sav|sl2|save|srm|ess|fos|slot|state)$/i;
+      const RECENT_NAME_RE = /(save|slot|campaign|checkpoint)/i;
+      const RECENT_SKIP_RE = /^(windows|windowsapps|google|temp|tmp|cache|caches|code cache|gpucache|shadercache|crashdumps|nvidia|amd|intel|programs|discord|spotify|vscode|code|jetbrains|npm|node_modules|pip|python|opera|mozilla|brave|edge|chrome|adobe|steam|epicgameslauncher|gamefin|d3dscache|squirreltemp|1realtime|2hourly|3daily|backups?|autobackups?|logs?|crashes?|webcache|blob_storage|indexeddb|local storage|session storage|onedrive|teams|office|tokenbroker|vault|credentials|crypto|protect|internet explorer|media player|systemcertificates)$/i;
+      const recentHits = new Map(); // key -> { portablePath, mtimeMs }
+
+      const scanRecentRoot = (rootDir, prefixVar) => {
+        if (!rootDir || !fs.existsSync(rootDir)) return;
+        const walkRecent = (dir, depth) => {
+          if (depth > 5) return;
+          let ents = [];
+          try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+          for (const ent of ents) {
+            if (ent.name.startsWith('.')) continue;
+            const full = path.join(dir, ent.name);
+            if (ent.isDirectory()) {
+              if (ent.name.toLowerCase() === 'packages' && depth === 0 && prefixVar === '%LOCALAPPDATA%') {
+                walkRecent(full, depth + 1);
+                continue;
+              }
+              if (RECENT_SKIP_RE.test(ent.name)) continue;
+              walkRecent(full, depth + 1);
+            } else if (ent.isFile()) {
+              const nameMatch = RECENT_FILE_RE.test(ent.name) || RECENT_NAME_RE.test(ent.name) || fuzzyMatchName(ent.name);
+              if (!nameMatch) continue;
+              const relFromRoot = path.relative(rootDir, full).replace(/\\/g, '/');
+              if (isMachineConfigFile(relFromRoot)) continue;
+              let st;
+              try { st = fs.statSync(full); } catch { continue; }
+              if (st.mtimeMs < RECENT_CUTOFF_MS || st.size === 0 || st.size > 200 * 1024 * 1024) continue;
+              const parentDir = path.dirname(full);
+              const parentRel = path.relative(rootDir, parentDir).replace(/\\/g, '/');
+              if (!parentRel || parentRel === '.') continue;
+              const portable = `${prefixVar}/${parentRel}`;
+              const prev = recentHits.get(portable);
+              if (!prev || st.mtimeMs > prev.mtimeMs) {
+                recentHits.set(portable, { portablePath: portable, mtimeMs: st.mtimeMs });
+              }
+            }
+          }
+        };
+        walkRecent(rootDir, 0);
+      };
+
+      if (process.platform === 'win32') {
+        const home = os.homedir();
+        scanRecentRoot(process.env.LOCALAPPDATA || path.join(home, 'AppData', 'Local'), '%LOCALAPPDATA%');
+        scanRecentRoot(process.env.APPDATA || path.join(home, 'AppData', 'Roaming'), '%APPDATA%');
+        scanRecentRoot(path.join(home, 'Documents'), '%DOCUMENTS%');
+        scanRecentRoot(path.join(home, 'Saved Games'), '%USERPROFILE%/Saved Games');
+      } else if (compatDirs.length) {
+        for (const su of compatDirs) {
+          scanRecentRoot(path.join(su, 'AppData', 'Local'), '%LOCALAPPDATA%');
+          scanRecentRoot(path.join(su, 'AppData', 'Roaming'), '%APPDATA%');
+          scanRecentRoot(path.join(su, 'Documents'), '%DOCUMENTS%');
+          scanRecentRoot(path.join(su, 'Saved Games'), '%USERPROFILE%/Saved Games');
+        }
+      }
+
+      const sortedRecent = Array.from(recentHits.values()).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 6);
+      for (const hit of sortedRecent) {
+        const minsAgo = Math.max(1, Math.round((Date.now() - hit.mtimeMs) / 60000));
+        const ageLabel = minsAgo < 60 ? `hace ${minsAgo} min` : `hace ${Math.round(minsAgo / 60)} h`;
+        addCand(hit.portablePath, `🕒 Save reciente (${ageLabel})`, 'disk');
       }
 
       // Check Steam userdata/<steamId>/<storeId>/remote if this is a Steam game with known AppID
