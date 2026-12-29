@@ -175,7 +175,7 @@ export function expandSavePath(rawPath, gameDir = '') {
     GAME_DIR: gameDir || '',
   };
 
-  let expanded = rawPath.trim();
+  let expanded = rawPath.trim().replace(/<GAME_DIR>|\{GAME_DIR\}/gi, '%GAME_DIR%');
 
   if (expanded === '~' || expanded.startsWith('~/') || expanded.startsWith('~\\')) {
     expanded = path.join(home, expanded.slice(1));

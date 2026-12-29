@@ -12,6 +12,7 @@ import {
   detectSaveConflict,
   expandSavePath,
   extractVersionTag,
+  fingerprintLocalSave,
   getActiveProfileFromConfig,
   getRegistryPathForActiveProfile,
   isMachineConfigFile,
@@ -40,7 +41,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.17.3';
+const LAUNCHER_VERSION = '0.17.4';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
