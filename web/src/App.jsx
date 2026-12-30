@@ -7,6 +7,7 @@ import GameDetailModal from './components/GameDetailModal.jsx';
 import LibraryModal from './components/LibraryModal.jsx';
 import ProfileModal from './components/ProfileModal.jsx';
 import SavesView from './components/SavesView.jsx';
+import MobileDuoModal from './components/MobileDuoModal.jsx';
 import SettingsModal from './components/SettingsModal.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import UploadGameModal from './components/UploadGameModal.jsx';
@@ -56,6 +57,9 @@ export default function App() {
   const [showProfileModal, setShowProfileModal] = useState(false);
   const [showUploadModal, setShowUploadModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showMobileDuo, setShowMobileDuo] = useState(
+    () => new URLSearchParams(window.location.search).get('duo') === '1'
+  );
 
   const loadMeta = useCallback(async () => {
     const [libRes, statsRes, settingsRes, sysRes, usersRes] = await Promise.all([
@@ -302,6 +306,14 @@ export default function App() {
                 <option value="size">Mayor tamaño</option>
               </select>
 
+              <button
+                onClick={() => setShowMobileDuo(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-jf-cyan/20 to-purple-500/20 hover:from-jf-cyan/30 hover:to-purple-500/30 border border-jf-cyan/40 text-xs sm:text-sm font-semibold text-jf-cyan transition"
+                title="Modo Consola Móvil para jugar tus juegos de PC por Moonlight"
+              >
+                📱 Duo Móvil
+              </button>
+
               {hasActiveFilters && (
                 <button
                   onClick={clearAllFilters}
@@ -514,6 +526,13 @@ export default function App() {
             loadMeta();
             loadGames();
           }}
+        />
+      )}
+
+      {showMobileDuo && (
+        <MobileDuoModal
+          games={games}
+          onClose={() => setShowMobileDuo(false)}
         />
       )}
     </div>

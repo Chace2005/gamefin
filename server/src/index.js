@@ -241,19 +241,60 @@ app.get('/api/drive/fallback-credentials', async (req) => {
   };
 });
 
+const remoteCommands = new Map();
+const deviceHeartbeats = new Map();
+
 app.get('/api/devices/installs', async () => {
   try {
     const raw = getSetting('device_installs_json', '{}');
-    return { devices: JSON.parse(raw || '{}') };
+    const devices = JSON.parse(raw || '{}');
+    const now = Date.now();
+    for (const [name, info] of Object.entries(devices)) {
+      const last = deviceHeartbeats.get(name) || 0;
+      info.online = last > 0 && now - last < 25000;
+      info.lastSeenMs = last;
+    }
+    return { devices, wol_mac: getSetting('wol_mac', '') };
   } catch {
-    return { devices: {} };
+    return { devices: {}, wol_mac: getSetting('wol_mac', '') };
   }
+});
+
+app.post('/api/devices/remote-command', async (req, reply) => {
+  const body = req.body || {};
+  const device = String(body.device || '').trim();
+  const action = String(body.action || '').trim().toLowerCase();
+  if (!device || !['play', 'sleep'].includes(action)) {
+    return reply.code(400).send({ error: 'Indicá dispositivo y acción válida (play o sleep).' });
+  }
+  const cmd = {
+    id: `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    device,
+    action,
+    game_id: body.game_id ? String(body.game_id) : '',
+    created_at: Date.now(),
+  };
+  remoteCommands.set(device, cmd);
+  return { ok: true, command: cmd };
+});
+
+app.get('/api/devices/remote-command', async (req) => {
+  const device = String(req.query?.device || '').trim();
+  if (!device) return { command: null };
+  const now = Date.now();
+  deviceHeartbeats.set(device, now);
+  const cmd = remoteCommands.get(device);
+  if (!cmd) return { command: null };
+  remoteCommands.delete(device);
+  if (now - cmd.created_at > 120000) return { command: null };
+  return { command: cmd };
 });
 
 app.post('/api/devices/installs', async (req, reply) => {
   const body = req.body || {};
   const device = String(body.device || '').trim();
   if (!device) return reply.code(400).send({ error: 'Falta el nombre del dispositivo.' });
+  deviceHeartbeats.set(device, Date.now());
   let map = {};
   try {
     map = JSON.parse(getSetting('device_installs_json', '{}') || '{}');

@@ -167,6 +167,19 @@ export const api = {
   aiSuggestSaves: (id) =>
     request(`/api/games/${id}/ai/suggest-saves`, { method: 'POST' }),
   checkUpdate: () => request('/api/update/check'),
+  getDeviceInstalls: () => request('/api/devices/installs'),
+  sendRemoteCommand: (device, action, game_id = '') =>
+    request('/api/devices/remote-command', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ device, action, game_id }),
+    }),
+  wakePc: (mac = '') =>
+    request('/api/wol', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(mac ? { mac } : {}),
+    }),
 
   // Cloud Saves
   getAllSaves: (limit = 100) => request(`/api/saves?limit=${limit}`),

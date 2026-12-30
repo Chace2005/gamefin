@@ -78,6 +78,8 @@ class GameFinHttpServer(
     private val coversDir = File(appContext.filesDir, "covers").apply { mkdirs() }
     private val savesDir = File(appContext.filesDir, "saves").apply { mkdirs() }
     private val activeUploads = ConcurrentHashMap<String, UploadSession>()
+    private val remoteCommands = ConcurrentHashMap<String, JSONObject>()
+    private val deviceHeartbeats = ConcurrentHashMap<String, Long>()
     private var engine: ApplicationEngine? = null
 
     fun start() {
@@ -288,7 +290,55 @@ class GameFinHttpServer(
                 get("/api/devices/installs") {
                     val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
                     val devices = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
-                    call.respondJson(JSONObject().put("devices", devices))
+                    val now = System.currentTimeMillis()
+                    val keys = devices.keys()
+                    while (keys.hasNext()) {
+                        val name = keys.next()
+                        val info = devices.optJSONObject(name) ?: continue
+                        val last = deviceHeartbeats[name] ?: 0L
+                        info.put("online", last > 0L && (now - last) < 25000L)
+                        info.put("lastSeenMs", last)
+                    }
+                    call.respondJson(
+                        JSONObject()
+                            .put("devices", devices)
+                            .put("wol_mac", db.getSetting("wol_mac", ""))
+                    )
+                }
+
+                post("/api/devices/remote-command") {
+                    val body = JSONObject(call.receiveText().ifBlank { "{}" })
+                    val device = body.optString("device", "").trim()
+                    val action = body.optString("action", "").trim().lowercase()
+                    if (device.isEmpty() || action !in setOf("play", "sleep")) {
+                        call.respondJson(JSONObject().put("error", "Indicá dispositivo y acción válida (play o sleep)."), HttpStatusCode.BadRequest)
+                        return@post
+                    }
+                    val cmd = JSONObject().apply {
+                        put("id", "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}")
+                        put("device", device)
+                        put("action", action)
+                        put("game_id", body.optString("game_id", ""))
+                        put("created_at", System.currentTimeMillis())
+                    }
+                    remoteCommands[device] = cmd
+                    call.respondJson(JSONObject().put("ok", true).put("command", cmd))
+                }
+
+                get("/api/devices/remote-command") {
+                    val device = call.request.queryParameters["device"]?.trim() ?: ""
+                    if (device.isEmpty()) {
+                        call.respondJson(JSONObject().put("command", JSONObject.NULL))
+                        return@get
+                    }
+                    val now = System.currentTimeMillis()
+                    deviceHeartbeats[device] = now
+                    val cmd = remoteCommands.remove(device)
+                    if (cmd == null || (now - cmd.optLong("created_at", 0L)) > 120000L) {
+                        call.respondJson(JSONObject().put("command", JSONObject.NULL))
+                        return@get
+                    }
+                    call.respondJson(JSONObject().put("command", cmd))
                 }
 
                 post("/api/devices/installs") {
@@ -298,6 +348,7 @@ class GameFinHttpServer(
                         call.respondJson(JSONObject().put("error", "Falta el nombre del dispositivo."), HttpStatusCode.BadRequest)
                         return@post
                     }
+                    deviceHeartbeats[device] = System.currentTimeMillis()
                     val raw = db.getSetting("device_installs_json", "{}").ifBlank { "{}" }
                     val map = try { JSONObject(raw) } catch (_: Exception) { JSONObject() }
                     val entry = JSONObject().apply {

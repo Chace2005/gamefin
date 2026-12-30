@@ -42,7 +42,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.18.0';
+const LAUNCHER_VERSION = '0.19.0';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -7140,6 +7140,38 @@ async function pollRemoteInstallQueue() {
   }
 }
 
+async function pollRemoteDeviceCommand() {
+  try {
+    const cfg = readJson(CONFIG_PATH, {});
+    const route = await resolveActiveServer(cfg);
+    if (!route.url) return;
+    const devName = os.hostname();
+    const r = await fetch(
+      `${route.url}/api/devices/remote-command?device=${encodeURIComponent(devName)}`,
+      { signal: AbortSignal.timeout(4000) }
+    );
+    if (!r.ok) return;
+    const data = await r.json().catch(() => ({}));
+    const cmd = data?.command;
+    if (!cmd || !cmd.action) return;
+    if (cmd.action === 'play' && cmd.game_id) {
+      console.log(`📱 Comando remoto recibido: iniciar juego #${cmd.game_id} con Cloud Sync...`);
+      const argsList = ['play', String(cmd.game_id)];
+      if (route.url) argsList.push('--server', route.url);
+      runClientTask('play', String(cmd.game_id), argsList);
+    } else if (cmd.action === 'sleep') {
+      console.log('🌙 Comando remoto recibido: suspendiendo PC...');
+      if (process.platform === 'win32') {
+        spawn('rundll32.exe', ['powrprof.dll,SetSuspendState', '0,1,0'], { detached: true, stdio: 'ignore' }).unref();
+      } else {
+        spawn('systemctl', ['suspend'], { detached: true, stdio: 'ignore' }).unref();
+      }
+    }
+  } catch {
+    // offline or unreachable
+  }
+}
+
 server.listen(LAUNCHER_PORT, '127.0.0.1', () => {
   const url = `http://127.0.0.1:${LAUNCHER_PORT}`;
   console.log(`\n🎮 GameFin Duo (Switch 2 PC Launcher) listo en ${url} (Dispositivo: ${os.hostname()})\n`);
@@ -7156,6 +7188,9 @@ server.listen(LAUNCHER_PORT, '127.0.0.1', () => {
   const queueTimer = setInterval(pollRemoteInstallQueue, 20000);
   queueTimer.unref?.();
   setTimeout(pollRemoteInstallQueue, 3000).unref?.();
+  const remoteCmdTimer = setInterval(pollRemoteDeviceCommand, 5000);
+  remoteCmdTimer.unref?.();
+  setTimeout(pollRemoteDeviceCommand, 2000).unref?.();
   if (!process.env.GAMEFIN_NO_BROWSER) {
     const opener =
       process.platform === 'win32'
