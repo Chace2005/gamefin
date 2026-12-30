@@ -110,27 +110,51 @@ export function detectMoonlight() {
 }
 
 /**
- * Detects installed Sunshine binary & its apps.json configuration path
+ * Detects installed Apollo (preferred on Windows) or Sunshine binary & config paths
  */
 export function detectSunshine() {
   if (process.platform === 'win32') {
-    const candidates = [
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Sunshine', 'sunshine.exe'),
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Apollo', 'apollo.exe'),
-    ];
-    const appsJsonCandidates = [
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Sunshine', 'config', 'apps.json'),
-      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'Apollo', 'config', 'apps.json'),
-      path.join(process.env.APPDATA || '', 'Sunshine', 'apps.json'),
-    ];
-    const bin = candidates.find((p) => fs.existsSync(p)) || (cmdExists('sunshine') ? 'sunshine' : '');
-    const appsJson =
-      appsJsonCandidates.find((p) => fs.existsSync(p)) || appsJsonCandidates[0];
-    return { installed: Boolean(bin), bin, appsJson };
+    const pf = process.env.ProgramFiles || 'C:\\Program Files';
+    const apolloBin = path.join(pf, 'Apollo', 'apollo.exe');
+    const apolloBinAlt = path.join(pf, 'Apollo', 'sunshine.exe');
+    const sunBin = path.join(pf, 'Sunshine', 'sunshine.exe');
+    const apolloApps = path.join(pf, 'Apollo', 'config', 'apps.json');
+    const apolloConf = path.join(pf, 'Apollo', 'config', 'sunshine.conf');
+    const sunApps = path.join(pf, 'Sunshine', 'config', 'apps.json');
+    const sunConf = path.join(pf, 'Sunshine', 'config', 'sunshine.conf');
+
+    const hasApollo =
+      fs.existsSync(apolloBin) ||
+      fs.existsSync(apolloBinAlt) ||
+      fs.existsSync(path.join(pf, 'Apollo', 'config'));
+    if (hasApollo) {
+      return {
+        installed: true,
+        flavor: 'apollo',
+        bin: fs.existsSync(apolloBin) ? apolloBin : apolloBinAlt,
+        appsJson: apolloApps,
+        confPath: apolloConf,
+      };
+    }
+
+    const hasSunshine = fs.existsSync(sunBin) || cmdExists('sunshine');
+    if (hasSunshine) {
+      const appdataApps = path.join(process.env.APPDATA || '', 'Sunshine', 'apps.json');
+      return {
+        installed: true,
+        flavor: 'sunshine',
+        bin: fs.existsSync(sunBin) ? sunBin : 'sunshine',
+        appsJson: fs.existsSync(sunApps) ? sunApps : fs.existsSync(appdataApps) ? appdataApps : sunApps,
+        confPath: sunConf,
+      };
+    }
+
+    return { installed: false, flavor: 'none', bin: '', appsJson: apolloApps, confPath: apolloConf };
   }
 
   // Linux / Bazzite: native binary, Flatpak (system/user), systemd user unit, or existing config
   const nativeAppsJson = path.join(os.homedir(), '.config', 'sunshine', 'apps.json');
+  const nativeConf = path.join(os.homedir(), '.config', 'sunshine', 'sunshine.conf');
   const flatpakAppsJson = path.join(
     os.homedir(),
     '.var',
@@ -140,6 +164,7 @@ export function detectSunshine() {
     'sunshine',
     'apps.json'
   );
+  const flatpakConf = path.join(path.dirname(flatpakAppsJson), 'sunshine.conf');
   const sunFlatpakDirs = [
     '/var/lib/flatpak/app/dev.lizardbyte.app.Sunshine',
     path.join(os.homedir(), '.local', 'share', 'flatpak', 'app', 'dev.lizardbyte.app.Sunshine'),
@@ -152,13 +177,22 @@ export function detectSunshine() {
         spawnSync('flatpak', ['info', '--user', 'dev.lizardbyte.app.Sunshine'], { stdio: 'ignore' }).status === 0));
   const hasConfig =
     fs.existsSync(nativeAppsJson) ||
-    fs.existsSync(path.join(os.homedir(), '.config', 'sunshine', 'sunshine.conf')) ||
+    fs.existsSync(nativeConf) ||
     fs.existsSync(flatpakAppsJson);
 
   const installed = hasNativeBin || hasFlatpak || hasConfig;
-  const appsJson = hasFlatpak && !hasNativeBin && !fs.existsSync(nativeAppsJson) ? flatpakAppsJson : nativeAppsJson;
+  const useFlatpak = hasFlatpak && !hasNativeBin && !fs.existsSync(nativeAppsJson);
+  const appsJson = useFlatpak ? flatpakAppsJson : nativeAppsJson;
+  const confPath = useFlatpak ? flatpakConf : nativeConf;
   const bin = hasNativeBin ? 'sunshine' : hasFlatpak ? 'flatpak run dev.lizardbyte.app.Sunshine' : '';
-  return { installed, bin, appsJson, mode: hasNativeBin ? 'native' : hasFlatpak ? 'flatpak' : 'none' };
+  return {
+    installed,
+    flavor: installed ? 'sunshine' : 'none',
+    bin,
+    appsJson,
+    confPath,
+    mode: hasNativeBin ? 'native' : hasFlatpak ? 'flatpak' : 'none',
+  };
 }
 
 export function getStreamingStatus() {
@@ -176,6 +210,7 @@ export function getStreamingStatus() {
  */
 export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverUrl = '') {
   const sun = detectSunshine();
+  const isApollo = sun.flavor === 'apollo';
   const appsJsonPath = sun.appsJson;
   fs.mkdirSync(path.dirname(appsJsonPath), { recursive: true });
 
@@ -198,8 +233,9 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
   const displayScript =
     displayScriptCandidates.find((p) => fs.existsSync(p)) || displayScriptCandidates[1];
 
+  // Apollo handles client resolution & Hz natively via built-in SudoVDA virtual display
   const autoResPrepCmd =
-    cfg.autoMatchResolution !== false
+    !isApollo && cfg.autoMatchResolution !== false
       ? [
           {
             do: `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${displayScript}" set %SUNSHINE_CLIENT_WIDTH% %SUNSHINE_CLIENT_HEIGHT% %SUNSHINE_CLIENT_FPS%`,
@@ -209,7 +245,7 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
         ]
       : [];
 
-  // Also apply automatic resolution matching to Desktop app in Sunshine
+  // Also apply automatic resolution matching to Desktop app in Sunshine (skip on Apollo)
   const desktopApp = data.apps.find((a) => String(a.name || '').toLowerCase() === 'desktop');
   if (desktopApp && autoResPrepCmd.length > 0) {
     desktopApp['prep-cmd'] = autoResPrepCmd;
@@ -229,6 +265,7 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
       cmd,
       'working-dir': entry.dir || path.dirname(entry.exe || clientScriptPath),
       'exclude-global-prep-cmd': false,
+      ...(isApollo ? { 'virtual-display': true } : {}),
       ...(autoResPrepCmd.length > 0 ? { 'prep-cmd': autoResPrepCmd } : {}),
     };
 
@@ -247,9 +284,10 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
   fs.writeFileSync(appsJsonPath, JSON.stringify(data, null, 2), 'utf8');
   return {
     appsJsonPath,
+    flavor: sun.flavor || 'sunshine',
     added,
     updated,
-    autoMatchResolution: autoResPrepCmd.length > 0,
+    autoMatchResolution: isApollo || autoResPrepCmd.length > 0,
     totalSunshineApps: data.apps.length,
   };
 }
@@ -408,12 +446,17 @@ export async function launchMoonlightAuto(action, appName = 'Desktop', cfg = loa
 }
 
 /**
- * Spawns platform-native installer for Sunshine or Moonlight (winget on Windows, flatpak on Bazzite/Linux)
+ * Spawns platform-native installer for Apollo, Sunshine or Moonlight
+ * (winget on Windows, flatpak on Bazzite/Linux)
  */
 export function installStreamingTool(tool) {
   if (process.platform === 'win32') {
     const pkgId =
-      tool === 'sunshine' ? 'LizardByte.Sunshine' : 'MoonlightGameStreamingProject.Moonlight';
+      tool === 'apollo'
+        ? 'ClassicOldSong.Apollo'
+        : tool === 'sunshine'
+        ? 'LizardByte.Sunshine'
+        : 'MoonlightGameStreamingProject.Moonlight';
     return spawn(
       'winget',
       ['install', '--id', pkgId, '-e', '--accept-package-agreements', '--accept-source-agreements'],
@@ -430,6 +473,97 @@ export function installStreamingTool(tool) {
   return spawn('bash', ['-lc', script], {
     stdio: ['ignore', 'pipe', 'pipe'],
   });
+}
+
+/**
+ * Applies optimal NVENC + AV1 10-bit + HEVC 10-bit + safe Virtual Display settings
+ * for an NVIDIA RTX 5070 Ti (Blackwell 9th-Gen NVENC) into Apollo/Sunshine's sunshine.conf.
+ * Preserves existing user keys (name, web UI, etc.) and creates a .bak backup first.
+ */
+export function optimizeApolloForRtx5070Ti() {
+  const sun = detectSunshine();
+  const confPath = sun.confPath;
+  if (!confPath) {
+    throw new Error('No se encontró la carpeta de configuración de Apollo/Sunshine.');
+  }
+
+  // Blackwell RTX 5070 Ti optimal streaming profile:
+  // - P1 + quarter_res two-pass: <3 ms encode latency with crisp detail
+  // - AV1 & HEVC 10-bit HDR enabled (mode 3) for both LAN and Tailscale
+  // - headless_mode disabled to avoid cold-boot driver bugcheck with physical monitor attached
+  //   (Apollo creates SudoVDA virtual display per-app / Virtual Desktop automatically)
+  const preset = {
+    encoder: 'nvenc',
+    nvenc_preset: '1',
+    nvenc_twopass: 'quarter_res',
+    nvenc_spatial_aq: 'enabled',
+    nvenc_h264_cavlc: 'disabled',
+    hevc_mode: '3',
+    av1_mode: '3',
+    fec_percentage: '20',
+    min_threads: '2',
+    headless_mode: 'disabled',
+    upnp: 'disabled',
+  };
+
+  let existingLines = [];
+  if (fs.existsSync(confPath)) {
+    existingLines = fs.readFileSync(confPath, 'utf8').split(/\r?\n/);
+  }
+
+  const seen = new Set();
+  const mergedLines = existingLines.map((line) => {
+    const m = line.match(/^\s*([a-zA-Z0-9_]+)\s*=/);
+    if (m && Object.prototype.hasOwnProperty.call(preset, m[1])) {
+      seen.add(m[1]);
+      return `${m[1]} = ${preset[m[1]]}`;
+    }
+    return line;
+  });
+
+  for (const [k, v] of Object.entries(preset)) {
+    if (!seen.has(k)) mergedLines.push(`${k} = ${v}`);
+  }
+  const content = mergedLines.filter((l, i, arr) => !(i === arr.length - 1 && l === '')).join('\n') + '\n';
+
+  try {
+    fs.mkdirSync(path.dirname(confPath), { recursive: true });
+    if (fs.existsSync(confPath) && !fs.existsSync(`${confPath}.bak`)) {
+      fs.copyFileSync(confPath, `${confPath}.bak`);
+    }
+    fs.writeFileSync(confPath, content, 'utf8');
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      fs.mkdirSync(STATE_DIR, { recursive: true });
+      const fallbackPath = path.join(STATE_DIR, 'apollo-rtx5070ti.conf');
+      fs.writeFileSync(fallbackPath, content, 'utf8');
+      throw new Error(
+        `Windows requiere permisos de Administrador para escribir en "${confPath}". ` +
+          `Abrí GameFin Duo como Administrador y tocá el botón de nuevo (copia lista guardada en ${fallbackPath}).`
+      );
+    }
+    throw err;
+  }
+
+  let restarted = false;
+  if (process.platform === 'win32') {
+    const svc = sun.flavor === 'apollo' ? 'ApolloService' : 'SunshineService';
+    const r = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-Command', `Restart-Service -Name '${svc}' -ErrorAction Stop`],
+      { stdio: 'ignore', timeout: 8000 }
+    );
+    restarted = r.status === 0;
+  }
+
+  return {
+    ok: true,
+    flavor: sun.flavor || 'apollo',
+    confPath,
+    restarted,
+    profile: 'RTX 5070 Ti (NVENC P1 + AV1/HEVC 10-bit HDR + Virtual Display seguro)',
+    settings: preset,
+  };
 }
 
 /**

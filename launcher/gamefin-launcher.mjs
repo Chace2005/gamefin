@@ -33,6 +33,7 @@ import {
   installStreamingTool,
   launchMoonlightAuto,
   loadStreamingConfig,
+  optimizeApolloForRtx5070Ti,
   saveStreamingConfig,
   sendRemotePowerCommand,
   syncGamesToSunshine,
@@ -42,7 +43,7 @@ import {
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLIENT_SCRIPT = path.resolve(__dirname, '../client/gamefin-client.mjs');
 const LAUNCHER_PORT = Number(process.env.GAMEFIN_LAUNCHER_PORT || 8099);
-const LAUNCHER_VERSION = '0.19.1';
+const LAUNCHER_VERSION = '0.19.2';
 const GITHUB_REPO = 'Chace2005/gamefin';
 
 const STATE_DIR = path.join(os.homedir(), '.gamefin');
@@ -1224,16 +1225,16 @@ const HTML_UI = `<!doctype html>
     </div>
   </div>
 
-  <!-- Sunshine / Moonlight Remote Play Modal -->
+  <!-- Apollo / Sunshine / Moonlight Remote Play Modal -->
   <div id="streamModal" class="modal-backdrop" onclick="if(event.target===this)closeModals()">
     <div class="modal">
       <div class="modal-header">
-        <h2>📡 Remote Play — LAN + Tailscale (Sunshine / Moonlight)</h2>
+        <h2>📡 Remote Play — LAN + Tailscale (Apollo / Moonlight)</h2>
         <button class="action-btn sec" onclick="closeModals()">Cerrar</button>
       </div>
       <div class="modal-body">
         <div id="streamStatusBox" style="font-size:13px;color:var(--hyb-muted);padding:10px 14px;border-radius:12px;background:var(--hyb-bg);border:1px solid var(--hyb-separator)">
-          Detectando Moonlight y Sunshine...
+          Detectando Moonlight y Apollo / Sunshine...
         </div>
 
         <strong style="font-size:12px;color:var(--hyb-cyan);text-transform:uppercase;letter-spacing:0.04em">🏠 Perfil Red Local (LAN en casa)</strong>
@@ -1273,7 +1274,7 @@ const HTML_UI = `<!doctype html>
           </select>
           <select id="streamRemoteCodec" style="padding:10px;border-radius:12px;background:var(--hyb-bg);color:var(--hyb-fg);border:1px solid var(--hyb-separator)">
             <option value="hevc" selected>HEVC / H.265 (Ahorra 40%)</option>
-            <option value="av1">AV1 (RTX 40 / RX 7000+)</option>
+            <option value="av1">AV1 (RTX 40/50 / RX 7000+)</option>
             <option value="h264">H.264 (Compatibilidad)</option>
           </select>
         </div>
@@ -1295,7 +1296,7 @@ const HTML_UI = `<!doctype html>
 
         <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
           <input id="streamAutoRes" type="checkbox" checked style="width:16px;height:16px;accent-color:#32acb3" />
-          <span>Ajustar automáticamente la resolución del monitor de la PC Host a la de Bazzite (reduce carga de GPU y restaura al salir)</span>
+          <span>Ajustar automáticamente la resolución del monitor (en Apollo se usa Pantalla Virtual SudoVDA nativa)</span>
         </label>
         <label style="display:flex;align-items:center;gap:10px;font-size:13px;color:var(--hyb-text);cursor:pointer">
           <input id="streamAutoSleep" type="checkbox" style="width:16px;height:16px;accent-color:#32acb3" />
@@ -1309,9 +1310,11 @@ const HTML_UI = `<!doctype html>
         </div>
 
         <div style="border-top:1px solid var(--hyb-separator);padding-top:12px;display:flex;flex-direction:column;gap:8px">
-          <strong style="font-size:13px;color:var(--hyb-fg)">Instalación y Sincronización 1-clic</strong>
+          <strong style="font-size:13px;color:var(--hyb-fg)">Instalación y Optimización 1-clic (PC Host Windows + Bazzite)</strong>
           <div class="field-row">
-            <button class="action-btn sec" onclick="syncSunshineApps()">📤 Exportar mis juegos a Sunshine (PC Host)</button>
+            <button id="btnInstallApollo" class="action-btn" onclick="installStreamPkg('apollo')">⬇ Instalar Apollo (PC Host)</button>
+            <button id="btnOptimizeApollo" class="action-btn" style="background:linear-gradient(135deg,#10b981,#06b6d4)" onclick="optimizeApolloRtx()">⚡ Configurar Apollo (RTX 5070 Ti)</button>
+            <button class="action-btn sec" onclick="syncSunshineApps()">📤 Exportar juegos a Apollo / Sunshine</button>
             <button id="btnInstallMoonlight" class="action-btn sec" onclick="installStreamPkg('moonlight')">⬇ Instalar Moonlight</button>
             <button id="btnInstallSunshine" class="action-btn sec" onclick="installStreamPkg('sunshine')">⬇ Instalar Sunshine</button>
           </div>
@@ -3816,11 +3819,19 @@ const HTML_UI = `<!doctype html>
         document.getElementById('streamAutoSleep').checked = Boolean(cfg.autoSleepOnExit);
         const ml = state.streaming.moonlight;
         const sun = state.streaming.sunshine;
+        const isWin = state.streaming.platform === 'win32';
+        const hostName = sun.flavor === 'apollo' ? 'Apollo' : sun.flavor === 'sunshine' ? 'Sunshine' : (isWin ? 'Apollo' : 'Sunshine');
         document.getElementById('streamStatusBox').innerHTML =
           'Moonlight (Cliente): <strong style="color:' + (ml.installed ? '#34d399' : '#fbbf24') + '">' +
           (ml.installed ? '✓ Instalado (' + ml.mode + ')' : 'No instalado') +
-          '</strong> &nbsp;|&nbsp; Sunshine (Host PC): <strong style="color:' + (sun.installed ? '#34d399' : '#fbbf24') + '">' +
+          '</strong> &nbsp;|&nbsp; ' + hostName + ' (Host PC): <strong style="color:' + (sun.installed ? '#34d399' : '#fbbf24') + '">' +
           (sun.installed ? '✓ Instalado' : 'No instalado') + '</strong>';
+        const bApollo = document.getElementById('btnInstallApollo');
+        const bOpt = document.getElementById('btnOptimizeApollo');
+        const bSun = document.getElementById('btnInstallSunshine');
+        if (bApollo) bApollo.style.display = isWin ? '' : 'none';
+        if (bOpt) bOpt.style.display = isWin ? '' : 'none';
+        if (bSun) bSun.style.display = isWin ? 'none' : '';
         renderCarousel();
       } catch {}
     }
@@ -4121,8 +4132,25 @@ const HTML_UI = `<!doctype html>
       if (res.error) {
         document.getElementById('streamNotice').textContent = '✖ ' + res.error;
       } else {
+        const hostLabel = res.flavor === 'apollo' ? 'Apollo (con Pantalla Virtual)' : 'Sunshine';
         document.getElementById('streamNotice').textContent =
-          '✓ Exportados a Sunshine (' + res.added + ' nuevos, ' + res.updated + ' actualizados). Reiniciá Sunshine en tu PC Host.';
+          '✓ Exportados a ' + hostLabel + ' (' + res.added + ' nuevos, ' + res.updated + ' actualizados).';
+      }
+    }
+
+    async function optimizeApolloRtx() {
+      document.getElementById('streamNotice').textContent = '⚡ Aplicando perfil óptimo RTX 5070 Ti (NVENC P1 + AV1/HEVC 10-bit HDR)...';
+      try {
+        const res = await api('/launcher/api/streaming/optimize-apollo', { method: 'POST' });
+        if (res.error) {
+          document.getElementById('streamNotice').textContent = '✖ ' + res.error;
+        } else {
+          document.getElementById('streamNotice').textContent =
+            '✓ ' + (res.profile || 'Perfil RTX 5070 Ti aplicado') +
+            (res.restarted ? ' — Apollo reiniciado automáticamente.' : ' — Reiniciá Apollo para aplicar cambios.');
+        }
+      } catch (err) {
+        document.getElementById('streamNotice').textContent = '✖ ' + err.message;
       }
     }
 
@@ -6628,10 +6656,18 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/launcher/api/streaming/install' && req.method === 'POST') {
       const body = await readBody(req);
-      const tool = body.tool === 'sunshine' ? 'sunshine' : 'moonlight';
+      const tool = body.tool === 'apollo' ? 'apollo' : body.tool === 'sunshine' ? 'sunshine' : 'moonlight';
       const child = installStreamingTool(tool);
       const task = attachChildTask('install-stream', tool, child, `⬇ Instalando ${tool}...`);
       return json({ task });
+    }
+    if (url.pathname === '/launcher/api/streaming/optimize-apollo' && req.method === 'POST') {
+      try {
+        const res = optimizeApolloForRtx5070Ti();
+        return json(res);
+      } catch (err) {
+        return json({ error: err.message }, 500);
+      }
     }
     if (url.pathname.startsWith('/launcher/api/saves/check-conflict/')) {
       const id = url.pathname.split('/').pop();
