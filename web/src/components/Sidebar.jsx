@@ -13,6 +13,7 @@ import {
   Settings,
   Tag,
   User,
+  X,
 } from 'lucide-react';
 import { GENRE_TAGS, formatBytes } from '../api.js';
 
@@ -27,6 +28,8 @@ export default function Sidebar({
   selectedTag,
   hiddenCount = 0,
   scanning,
+  mobileOpen = false,
+  onCloseMobile,
   onSelectView,
   onSelectLibrary,
   onSelectTag,
@@ -41,34 +44,52 @@ export default function Sidebar({
   const battery = systemStatus?.battery;
 
   return (
-    <aside className="w-64 shrink-0 border-r border-jf-border bg-jf-surface/95 flex flex-col h-screen sticky top-0">
-      {/* Brand + Profile Switcher */}
-      <div className="px-5 py-4 border-b border-jf-border flex items-center gap-3">
-        <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-jf-cyan to-jf-purple flex items-center justify-center shadow-lg shadow-jf-cyan/20 shrink-0">
-          <Gamepad2 className="w-6 h-6 text-white" />
-        </div>
-        <div className="min-w-0 flex-1">
-          <h1 className="font-bold text-lg tracking-tight text-white truncate">{serverName}</h1>
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-30 bg-black/60 backdrop-blur-xs md:hidden"
+          onClick={onCloseMobile}
+        />
+      )}
+      <aside
+        className={`fixed inset-y-0 left-0 z-40 w-64 shrink-0 border-r border-jf-border bg-jf-surface/95 flex flex-col h-[100dvh] transition-transform duration-200 md:sticky md:top-0 md:translate-x-0 ${
+          mobileOpen ? 'translate-x-0' : '-translate-x-full'
+        }`}
+      >
+        {/* Brand + Profile Switcher */}
+        <div className="px-4 py-3.5 border-b border-jf-border flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-jf-cyan to-jf-purple flex items-center justify-center shadow-lg shadow-jf-cyan/20 shrink-0">
+            <Gamepad2 className="w-5 h-5 text-white" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <h1 className="font-bold text-base tracking-tight text-white truncate">{serverName}</h1>
+            <button
+              onClick={() => { onOpenProfileModal(); onCloseMobile?.(); }}
+              className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-slate-300 hover:text-jf-cyan transition"
+              title="Cambiar o crear perfil de usuario"
+            >
+              <span
+                className="w-2.5 h-2.5 rounded-full inline-block"
+                style={{ backgroundColor: activeUser?.avatar_color || '#64748b' }}
+              />
+              <span className="truncate">{activeUser ? activeUser.name : 'Perfil: Todos'}</span>
+            </button>
+          </div>
           <button
-            onClick={onOpenProfileModal}
-            className="mt-0.5 inline-flex items-center gap-1.5 text-xs text-slate-300 hover:text-jf-cyan transition"
-            title="Cambiar o crear perfil de usuario"
+            onClick={() => { onOpenProfileModal(); onCloseMobile?.(); }}
+            title="Perfiles de usuario"
+            className="p-1.5 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 hover:text-white transition"
           >
-            <span
-              className="w-2.5 h-2.5 rounded-full inline-block"
-              style={{ backgroundColor: activeUser?.avatar_color || '#64748b' }}
-            />
-            <span className="truncate">{activeUser ? activeUser.name : 'Perfil: Todos'}</span>
+            <User className="w-4 h-4" />
+          </button>
+          <button
+            onClick={onCloseMobile}
+            title="Cerrar menú"
+            className="p-1.5 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 md:hidden"
+          >
+            <X className="w-4 h-4" />
           </button>
         </div>
-        <button
-          onClick={onOpenProfileModal}
-          title="Perfiles de usuario"
-          className="p-1.5 rounded-lg bg-jf-card hover:bg-jf-border text-slate-300 hover:text-white transition"
-        >
-          <User className="w-4 h-4" />
-        </button>
-      </div>
 
       {/* Main Navigation */}
       <nav className="p-3 space-y-1 flex-1 overflow-y-auto">
@@ -324,6 +345,7 @@ export default function Sidebar({
           </button>
         </div>
       </div>
-    </aside>
+      </aside>
+    </>
   );
 }

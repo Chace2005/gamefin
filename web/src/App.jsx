@@ -1,4 +1,4 @@
-import { FolderPlus, Gamepad2, PlusCircle, Search, Upload, X } from 'lucide-react';
+import { FolderPlus, Gamepad2, Menu, PlusCircle, Search, Upload, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api, getStoredUser, matchesGenreTag, setStoredUser } from './api.js';
 import AddExternalGameModal from './components/AddExternalGameModal.jsx';
@@ -50,7 +50,8 @@ export default function App() {
   const [collectionFilter, setCollectionFilter] = useState('');
   const [sort, setSort] = useState('title');
 
-  // Modals
+  // Modals & mobile drawer
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [selectedGameId, setSelectedGameId] = useState(null);
   const [showLibraryModal, setShowLibraryModal] = useState(false);
   const [showExternalModal, setShowExternalModal] = useState(false);
@@ -217,122 +218,135 @@ export default function App() {
         selectedTag={selectedTag}
         hiddenCount={hiddenCount}
         scanning={scanning}
-        onSelectView={setActiveView}
-        onSelectLibrary={setSelectedLibraryId}
-        onSelectTag={setSelectedTag}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        onSelectView={(v) => { setActiveView(v); setMobileSidebarOpen(false); }}
+        onSelectLibrary={(id) => { setSelectedLibraryId(id); setMobileSidebarOpen(false); }}
+        onSelectTag={(t) => { setSelectedTag(t); setMobileSidebarOpen(false); }}
         onRenameLibrary={handleRenameLibrary}
-        onOpenLibraryModal={() => setShowLibraryModal(true)}
-        onOpenProfileModal={() => setShowProfileModal(true)}
-        onOpenSettings={() => setShowSettingsModal(true)}
-        onScanAll={handleScanAll}
+        onOpenLibraryModal={() => { setShowLibraryModal(true); setMobileSidebarOpen(false); }}
+        onOpenProfileModal={() => { setShowProfileModal(true); setMobileSidebarOpen(false); }}
+        onOpenSettings={() => { setShowSettingsModal(true); setMobileSidebarOpen(false); }}
+        onScanAll={() => { setMobileSidebarOpen(false); handleScanAll(); }}
       />
 
       <main className="flex-1 min-w-0 flex flex-col">
         {/* Top bar */}
-        <header className="sticky top-0 z-20 px-6 py-3.5 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-2.5">
+        <header className="sticky top-0 z-20 px-3 sm:px-6 py-2.5 sm:py-3.5 bg-jf-bg/90 backdrop-blur-md border-b border-jf-border flex flex-wrap items-center gap-2 sm:gap-2.5">
+          <button
+            onClick={() => setMobileSidebarOpen(true)}
+            className="md:hidden p-2 rounded-xl bg-jf-surface border border-jf-border text-slate-200 hover:bg-jf-card shrink-0"
+            title="Abrir menú"
+            aria-label="Abrir menú"
+          >
+            <Menu className="w-5 h-5" />
+          </button>
+
           {activeView !== 'saves' ? (
             <>
-              <div className="relative flex-1 min-w-[200px] max-w-sm">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+              <div className="relative flex-1 min-w-[140px] max-w-sm">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="Buscar juego, plataforma o género..."
-                  className="w-full pl-10 pr-4 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-jf-cyan"
+                  placeholder="Buscar juego..."
+                  className="w-full pl-9 pr-3 py-2 rounded-xl bg-jf-surface border border-jf-border text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-jf-cyan"
                 />
               </div>
 
-              <select
-                value={sourceFilter}
-                onChange={(e) => setSourceFilter(e.target.value)}
-                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
-                title="Filtrar por origen"
-              >
-                <option value="">Todos los orígenes</option>
-                <option value="usb">💾 Disco USB</option>
-                <option value="gdrive">☁️ Google Drive</option>
-                <option value="external">🔗 Externos</option>
-              </select>
-
-              {availablePlatforms.length > 1 && (
-                <select
-                  value={platformFilter}
-                  onChange={(e) => setPlatformFilter(e.target.value)}
-                  className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
-                  title="Filtrar por plataforma"
-                >
-                  <option value="">Todas las plataformas</option>
-                  {availablePlatforms.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-              )}
-
-              <select
-                value={gameType}
-                onChange={(e) => setGameType(e.target.value)}
-                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
-              >
-                <option value="">Todos los tipos</option>
-                <option value="installer">Instaladores</option>
-                <option value="portable">Portables</option>
-                <option value="iso">Imágenes ISO</option>
-                <option value="rom">ROMs</option>
-                <option value="archive">Comprimidos</option>
-                <option value="external">Externos (Solo Saves)</option>
-              </select>
-
-              <select
-                value={collectionFilter}
-                onChange={(e) => setCollectionFilter(e.target.value)}
-                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
-              >
-                <option value="">Todas las colecciones</option>
-                <option value="recent">▶ Seguir Jugando</option>
-                <option value="playing">🎮 Jugando</option>
-                <option value="completed">✅ Terminados</option>
-                <option value="backlog">📌 Pendientes</option>
-                <option value="retro">👾 Retro</option>
-              </select>
-
-              <select
-                value={sort}
-                onChange={(e) => setSort(e.target.value)}
-                className="px-2.5 py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan"
-              >
-                <option value="title">Ordenar: A-Z</option>
-                <option value="recent">Más recientes</option>
-                <option value="size">Mayor tamaño</option>
-              </select>
-
               <button
                 onClick={() => setShowMobileDuo(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gradient-to-r from-jf-cyan/20 to-purple-500/20 hover:from-jf-cyan/30 hover:to-purple-500/30 border border-jf-cyan/40 text-xs sm:text-sm font-semibold text-jf-cyan transition"
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-gradient-to-r from-jf-cyan/20 to-purple-500/20 hover:from-jf-cyan/30 hover:to-purple-500/30 border border-jf-cyan/40 text-xs sm:text-sm font-semibold text-jf-cyan transition shrink-0"
                 title="Modo Consola Móvil para jugar tus juegos de PC por Moonlight"
               >
-                📱 Duo Móvil
+                📱 <span className="hidden sm:inline">Duo Móvil</span><span className="sm:hidden">Duo</span>
               </button>
 
-              {hasActiveFilters && (
-                <button
-                  onClick={clearAllFilters}
-                  className="inline-flex items-center gap-1 px-2.5 py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-200 transition"
-                  title="Limpiar todos los filtros activos"
+              <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto sm:contents pb-0.5 sm:pb-0">
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className="px-2.5 py-1.5 sm:py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan shrink-0"
+                  title="Filtrar por origen"
                 >
-                  <X className="w-3.5 h-3.5" />
-                  Limpiar
-                </button>
-              )}
+                  <option value="">Todos los orígenes</option>
+                  <option value="usb">💾 Disco USB</option>
+                  <option value="gdrive">☁️ Google Drive</option>
+                  <option value="external">🔗 Externos</option>
+                </select>
+
+                {availablePlatforms.length > 1 && (
+                  <select
+                    value={platformFilter}
+                    onChange={(e) => setPlatformFilter(e.target.value)}
+                    className="px-2.5 py-1.5 sm:py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan shrink-0"
+                    title="Filtrar por plataforma"
+                  >
+                    <option value="">Todas las plataformas</option>
+                    {availablePlatforms.map((p) => (
+                      <option key={p} value={p}>{p}</option>
+                    ))}
+                  </select>
+                )}
+
+                <select
+                  value={gameType}
+                  onChange={(e) => setGameType(e.target.value)}
+                  className="px-2.5 py-1.5 sm:py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan shrink-0"
+                >
+                  <option value="">Todos los tipos</option>
+                  <option value="installer">Instaladores</option>
+                  <option value="portable">Portables</option>
+                  <option value="iso">Imágenes ISO</option>
+                  <option value="rom">ROMs</option>
+                  <option value="archive">Comprimidos</option>
+                  <option value="external">Externos (Solo Saves)</option>
+                </select>
+
+                <select
+                  value={collectionFilter}
+                  onChange={(e) => setCollectionFilter(e.target.value)}
+                  className="px-2.5 py-1.5 sm:py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan shrink-0"
+                >
+                  <option value="">Todas las colecciones</option>
+                  <option value="recent">▶ Seguir Jugando</option>
+                  <option value="playing">🎮 Jugando</option>
+                  <option value="completed">✅ Terminados</option>
+                  <option value="backlog">📌 Pendientes</option>
+                  <option value="retro">👾 Retro</option>
+                </select>
+
+                <select
+                  value={sort}
+                  onChange={(e) => setSort(e.target.value)}
+                  className="px-2.5 py-1.5 sm:py-2 rounded-xl bg-jf-surface border border-jf-border text-xs sm:text-sm text-slate-200 focus:outline-none focus:border-jf-cyan shrink-0"
+                >
+                  <option value="title">Ordenar: A-Z</option>
+                  <option value="recent">Más recientes</option>
+                  <option value="size">Mayor tamaño</option>
+                </select>
+
+                {hasActiveFilters && (
+                  <button
+                    onClick={clearAllFilters}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 sm:py-2 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-500/30 text-xs font-medium text-rose-200 transition shrink-0"
+                    title="Limpiar todos los filtros activos"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Limpiar
+                  </button>
+                )}
+              </div>
             </>
           ) : (
-            <div className="flex-1 text-sm text-slate-400">
-              Centro de copias de seguridad de progreso
-              {activeUser ? ` — Perfil: ${activeUser.name}` : ''}
+            <div className="flex-1 text-xs sm:text-sm text-slate-400 truncate">
+              Copias de seguridad
+              {activeUser ? ` — ${activeUser.name}` : ''}
             </div>
           )}
 
-          <div className="ml-auto flex items-center gap-2">
+          <div className="hidden sm:flex ml-auto items-center gap-2">
             <button
               onClick={() => setShowExternalModal(true)}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-jf-card hover:bg-jf-border border border-jf-border text-sm font-medium text-cyan-300 transition"
@@ -364,7 +378,7 @@ export default function App() {
         </header>
 
         {/* Main content */}
-        <div className="p-6 flex-1">
+        <div className="p-3 sm:p-6 flex-1">
           {activeView === 'saves' ? (
             <SavesView
               key={activeUser?.id || 'none'}
@@ -374,11 +388,11 @@ export default function App() {
           ) : (
             <>
               {!loading && activeView === 'all' && !search && !collectionFilter && continuePlaying.length > 0 && (
-                <div className="mb-7">
-                  <h3 className="text-sm font-semibold uppercase tracking-wider text-jf-cyan mb-3">
+                <div className="mb-6 sm:mb-7">
+                  <h3 className="text-xs sm:text-sm font-semibold uppercase tracking-wider text-jf-cyan mb-2.5 sm:mb-3">
                     ▶ Seguir Jugando
                   </h3>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3 sm:gap-4">
                     {continuePlaying.map((g) => (
                       <GameCard
                         key={`cont-${g.id}`}
@@ -391,9 +405,9 @@ export default function App() {
                 </div>
               )}
 
-              <div className="mb-5 flex items-baseline justify-between">
-                <div>
-                  <h2 className="text-xl font-bold text-white">
+              <div className="mb-4 sm:mb-5 flex items-baseline justify-between gap-2">
+                <div className="min-w-0">
+                  <h2 className="text-lg sm:text-xl font-bold text-white truncate">
                     {activeView === 'favorites'
                       ? 'Juegos Favoritos'
                       : activeView === 'hidden'
@@ -405,14 +419,14 @@ export default function App() {
                       : 'Biblioteca de Juegos'}
                   </h2>
                   {currentLibrary && (
-                    <p className="text-xs text-slate-400 font-mono mt-0.5">{currentLibrary.path}</p>
+                    <p className="text-xs text-slate-400 font-mono mt-0.5 truncate">{currentLibrary.path}</p>
                   )}
                 </div>
-                <span className="text-xs text-slate-400">{visibleGames.length} elementos</span>
+                <span className="text-xs text-slate-400 shrink-0">{visibleGames.length} elementos</span>
               </div>
 
               {loading ? (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
                   {Array.from({ length: 6 }).map((_, i) => (
                     <div
                       key={i}
@@ -448,7 +462,7 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3 sm:gap-4">
                   {visibleGames.map((g) => (
                     <GameCard
                       key={g.id}

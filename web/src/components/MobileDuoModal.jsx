@@ -176,7 +176,10 @@ export default function MobileDuoModal({ games = [], onClose }) {
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-[#0b0e14] text-white flex flex-col overflow-hidden select-none">
+    <div
+      className="fixed inset-0 z-50 h-[100dvh] w-screen bg-[#0b0e14] text-white flex flex-col overflow-hidden select-none"
+      style={{ paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)' }}
+    >
       {/* Blurred ambient backdrop */}
       {activeCover && (
         <div
@@ -186,39 +189,34 @@ export default function MobileDuoModal({ games = [], onClose }) {
       )}
       <div className="absolute inset-0 bg-gradient-to-b from-[#0b0e14]/80 via-[#0b0e14]/45 to-[#0b0e14] pointer-events-none" />
 
-      {/* Top console HUD */}
-      <header className="relative z-10 px-4 py-3 flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-[#0b0e14]/60 backdrop-blur-md">
-        <div className="flex items-center gap-2.5">
-          <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-jf-cyan to-purple-600 flex items-center justify-center font-black text-sm shadow">
+      {/* Compact mobile-first console HUD */}
+      <header className="relative z-10 px-3 py-2 flex items-center justify-between gap-2 border-b border-white/10 bg-[#0b0e14]/70 backdrop-blur-md">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-jf-cyan to-purple-600 flex items-center justify-center font-black text-xs shrink-0">
             G
           </div>
-          <div>
-            <div className="text-sm font-bold leading-tight flex items-center gap-2">
-              GameFin Duo Móvil
-              <span
-                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold ${
-                  isOnline
-                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                    : 'bg-slate-700/60 text-slate-300 border border-slate-600'
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
-                {selectedDevice ? `${selectedDevice} • ${isOnline ? 'Online' : 'Offline'}` : 'Sin PC'}
-              </span>
-            </div>
-          </div>
+          <span
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold truncate ${
+              isOnline
+                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                : 'bg-slate-700/60 text-slate-300 border border-slate-600'
+            }`}
+          >
+            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${isOnline ? 'bg-emerald-400 animate-pulse' : 'bg-slate-400'}`} />
+            <span className="truncate">{selectedDevice || 'Sin PC'}</span>
+          </span>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
+        <div className="flex items-center gap-1.5 shrink-0">
           {deviceNames.length > 1 && (
             <select
               value={selectedDevice}
               onChange={(e) => setSelectedDevice(e.target.value)}
-              className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white"
+              className="px-2 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] text-white max-w-[105px]"
             >
               {deviceNames.map((n) => (
                 <option key={n} value={n} className="bg-slate-900">
-                  🖥️ {n} {devices[n]?.online ? '(Online)' : ''}
+                  {n}
                 </option>
               ))}
             </select>
@@ -227,27 +225,28 @@ export default function MobileDuoModal({ games = [], onClose }) {
           <select
             value={streamApp}
             onChange={(e) => handleChangeStreamApp(e.target.value)}
-            className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 text-xs text-white"
+            className="px-2 py-1 rounded-lg bg-white/10 border border-white/15 text-[11px] text-white"
             title="App de streaming en Android"
           >
-            <option value="com.limelight" className="bg-slate-900">🌙 Moonlight</option>
-            <option value="com.limelight.noir" className="bg-slate-900">⚡ Artemis</option>
+            <option value="com.limelight" className="bg-slate-900">Moonlight</option>
+            <option value="com.limelight.noir" className="bg-slate-900">Artemis</option>
           </select>
 
           <button
             onClick={handleWakePc}
             disabled={busy}
-            className="px-3 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-semibold flex items-center gap-1"
+            className="px-2.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-amber-200 text-xs font-semibold flex items-center gap-1"
             title="Encender PC Gamer por Wake-on-LAN"
           >
-            <Power className="w-3.5 h-3.5" /> Encender PC
+            <Power className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Encender</span>
           </button>
 
           {isOnline && (
             <button
               onClick={handleSleepPc}
               disabled={busy}
-              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200 text-xs font-semibold flex items-center gap-1"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-slate-200"
               title="Suspender PC Gamer"
             >
               <Moon className="w-3.5 h-3.5" />
@@ -256,15 +255,15 @@ export default function MobileDuoModal({ games = [], onClose }) {
 
           <button
             onClick={loadDevices}
-            className="p-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-slate-200"
+            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200"
             title="Actualizar estado"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className="w-3.5 h-3.5" />
           </button>
 
           <button
             onClick={onClose}
-            className="p-1.5 rounded-xl bg-white/10 hover:bg-red-500/30 text-slate-200"
+            className="p-1.5 rounded-lg bg-white/10 hover:bg-red-500/30 text-slate-200"
             title="Salir del modo móvil"
           >
             <X className="w-4 h-4" />
@@ -273,8 +272,8 @@ export default function MobileDuoModal({ games = [], onClose }) {
       </header>
 
       {/* Filter pills + status */}
-      <div className="relative z-10 px-4 pt-3 flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-2">
+      <div className="relative z-10 px-3 pt-2 flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex items-center gap-1.5">
           <button
             onClick={() => { setShowAllGames(false); setSelectedIdx(0); }}
             className={`px-3 py-1 rounded-full text-xs font-semibold transition ${
@@ -282,7 +281,7 @@ export default function MobileDuoModal({ games = [], onClose }) {
             }`}
           >
             <Monitor className="w-3.5 h-3.5 inline mr-1" />
-            En {selectedDevice || 'PC'} ({installedSet.size})
+            En PC ({installedSet.size})
           </button>
           <button
             onClick={() => { setShowAllGames(true); setSelectedIdx(0); }}
@@ -294,16 +293,16 @@ export default function MobileDuoModal({ games = [], onClose }) {
           </button>
         </div>
         {statusMsg && (
-          <div className="text-xs text-jf-cyan font-medium truncate max-w-full">{statusMsg}</div>
+          <div className="text-[11px] text-jf-cyan font-medium truncate max-w-full">{statusMsg}</div>
         )}
       </div>
 
-      {/* Main Switch 2 / Duo style cover carousel */}
-      <div className="relative z-10 flex-1 flex flex-col justify-center min-h-0 px-4 py-2">
+      {/* Main Switch 2 / Duo style cover carousel (fits both portrait & landscape phones!) */}
+      <div className="relative z-10 flex-1 flex flex-col justify-center min-h-0 px-3 py-1">
         {activeGame && (
-          <div className="mb-3 px-1">
-            <h2 className="text-xl sm:text-2xl font-extrabold tracking-tight truncate">{activeGame.title}</h2>
-            <p className="text-xs text-slate-300">
+          <div className="mb-1.5 px-1">
+            <h2 className="text-lg sm:text-2xl font-extrabold tracking-tight truncate">{activeGame.title}</h2>
+            <p className="text-[11px] sm:text-xs text-slate-300 truncate">
               {installedSet.has(String(activeGame.id)) ? `💻 Instalado en ${selectedDevice}` : '☁ En biblioteca'} • {activeGame.platform || 'PC'} • Saves: {activeGame.save_count || 0}
             </p>
           </div>
@@ -311,8 +310,8 @@ export default function MobileDuoModal({ games = [], onClose }) {
 
         <div
           ref={carouselRef}
-          className="flex items-center gap-4 overflow-x-auto py-3 px-2 snap-x snap-mandatory"
-          style={{ scrollbarWidth: 'none' }}
+          className="flex items-center gap-3.5 overflow-x-auto py-2 px-4 snap-x snap-mandatory"
+          style={{ scrollbarWidth: 'none', WebkitOverflowScrolling: 'touch' }}
         >
           {visibleGames.map((g, idx) => {
             const isSel = idx === selectedIdx;
@@ -323,9 +322,9 @@ export default function MobileDuoModal({ games = [], onClose }) {
                 data-duo-idx={idx}
                 onClick={() => setSelectedIdx(idx)}
                 onDoubleClick={() => handlePlayRemote(g)}
-                className={`relative shrink-0 w-36 sm:w-44 aspect-[2/3] rounded-2xl overflow-hidden snap-center transition-all duration-300 bg-slate-900 border-2 text-left ${
+                className={`relative shrink-0 h-[40dvh] max-h-[270px] min-h-[140px] aspect-[2/3] rounded-2xl overflow-hidden snap-center transition-all duration-300 bg-slate-900 border-2 text-left ${
                   isSel
-                    ? 'scale-105 border-jf-cyan shadow-[0_0_28px_rgba(0,164,220,0.45)]'
+                    ? 'scale-105 border-jf-cyan shadow-[0_0_24px_rgba(0,164,220,0.45)]'
                     : 'scale-95 opacity-70 border-white/10'
                 }`}
               >
@@ -337,7 +336,7 @@ export default function MobileDuoModal({ games = [], onClose }) {
                   </div>
                 )}
                 {inst && (
-                  <span className="absolute top-2 right-2 px-2 py-0.5 rounded-full bg-emerald-500/90 text-slate-950 text-[10px] font-extrabold">
+                  <span className="absolute top-1.5 right-1.5 px-1.5 py-0.5 rounded-full bg-emerald-500/90 text-slate-950 text-[10px] font-extrabold">
                     EN PC
                   </span>
                 )}
@@ -345,29 +344,29 @@ export default function MobileDuoModal({ games = [], onClose }) {
             );
           })}
           {visibleGames.length === 0 && (
-            <div className="text-sm text-slate-400 py-10">No hay juegos en esta vista.</div>
+            <div className="text-sm text-slate-400 py-8">No hay juegos en esta vista.</div>
           )}
         </div>
       </div>
 
       {/* Bottom tactile action bar */}
-      <footer className="relative z-10 px-4 py-3 border-t border-white/10 bg-[#0b0e14]/80 backdrop-blur-md flex flex-wrap items-center justify-between gap-2">
-        <div className="text-[11px] text-slate-400 hidden sm:flex items-center gap-1.5">
+      <footer className="relative z-10 px-3 py-2.5 border-t border-white/10 bg-[#0b0e14]/85 backdrop-blur-md flex items-center justify-between gap-2">
+        <div className="text-[11px] text-slate-400 hidden md:flex items-center gap-1.5">
           <Gamepad2 className="w-4 h-4 text-jf-cyan" /> Compatible con mando Bluetooth / USB-C y táctil
         </div>
-        <div className="flex items-center gap-2 w-full sm:w-auto justify-end">
+        <div className="flex items-center gap-2 w-full md:w-auto justify-end">
           <button
             onClick={() => openMoonlightApp(streamApp)}
-            className="px-4 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-semibold"
+            className="px-3.5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs sm:text-sm font-semibold shrink-0"
           >
-            🌙 Abrir {streamApp === 'com.limelight.noir' ? 'Artemis' : 'Moonlight'}
+            🌙 {streamApp === 'com.limelight.noir' ? 'Artemis' : 'Moonlight'}
           </button>
           <button
             onClick={() => handlePlayRemote(activeGame)}
             disabled={busy || !activeGame}
-            className="flex-1 sm:flex-initial px-5 py-2.5 rounded-xl bg-gradient-to-r from-jf-cyan to-blue-500 hover:brightness-110 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-50"
+            className="flex-1 md:flex-initial px-4 py-2.5 rounded-xl bg-gradient-to-r from-jf-cyan to-blue-500 active:scale-95 text-slate-950 font-extrabold text-sm flex items-center justify-center gap-2 shadow-lg disabled:opacity-50"
           >
-            <Play className="w-4 h-4 fill-current" /> Jugar en PC por Moonlight
+            <Play className="w-4 h-4 fill-current" /> Jugar en PC
           </button>
         </div>
       </footer>
