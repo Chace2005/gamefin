@@ -1,3 +1,4 @@
+param([switch]$Fullscreen)
 $ErrorActionPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $NodeExe = Join-Path $Root "runtime\node.exe"
@@ -15,7 +16,7 @@ if (-not (Test-Path $DataDir)) {
 }
 $LogOut = Join-Path $DataDir "launcher.log"
 $LogErr = Join-Path $DataDir "launcher.err.log"
-$ProfileDir = Join-Path $DataDir "browser-profile"
+$ProfileDir = Join-Path $DataDir ($(if ($Fullscreen) { "browser-profile-stream" } else { "browser-profile" }))
 
 function Test-LauncherReady {
   try {
@@ -94,6 +95,9 @@ if ($chosen) {
     "--no-first-run",
     "--no-default-browser-check"
   )
+  if ($Fullscreen) {
+    $browserArgs += "--start-fullscreen"
+  }
   $uiProc = Start-Process -FilePath $chosen -ArgumentList $browserArgs -PassThru
   $uiProc.WaitForExit()
   $elapsed = (Get-Date) - $startTime

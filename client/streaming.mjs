@@ -255,6 +255,35 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
   let updated = 0;
   const nodeBin = process.execPath;
 
+  // Always include "GameFin Duo" as a console-mode app so Moonlight/Artemis can launch
+  // straight into the full-screen GameFin Duo carousel with 1 home-screen shortcut!
+  const ps1Candidates = [
+    path.join(rootDir, 'GameFin-Duo.ps1'),
+    path.join(rootDir, 'windows', 'GameFin-Duo.ps1'),
+  ];
+  const ps1Path = ps1Candidates.find((p) => fs.existsSync(p));
+  const launcherScript = path.join(rootDir, 'launcher', 'gamefin-launcher.mjs');
+  const duoCmd =
+    process.platform === 'win32' && ps1Path
+      ? `powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "${ps1Path}" -Fullscreen`
+      : `"${nodeBin}" "${launcherScript}"`;
+  const duoApp = {
+    name: 'GameFin Duo',
+    cmd: duoCmd,
+    'working-dir': rootDir,
+    'exclude-global-prep-cmd': false,
+    ...(isApollo ? { 'virtual-display': true } : {}),
+    ...(autoResPrepCmd.length > 0 ? { 'prep-cmd': autoResPrepCmd } : {}),
+  };
+  const duoIdx = data.apps.findIndex((a) => String(a.name || '').toLowerCase() === 'gamefin duo');
+  if (duoIdx !== -1) {
+    data.apps[duoIdx] = { ...data.apps[duoIdx], ...duoApp };
+    updated += 1;
+  } else {
+    data.apps.splice(Math.min(1, data.apps.length), 0, duoApp);
+    added += 1;
+  }
+
   for (const [gameId, entry] of Object.entries(installedRegistry || {})) {
     const title = entry.title || `GameFin #${gameId}`;
     const serverArg = serverUrl ? ` --server "${serverUrl}"` : '';
@@ -281,7 +310,17 @@ export function syncGamesToSunshine(installedRegistry, clientScriptPath, serverU
     }
   }
 
-  fs.writeFileSync(appsJsonPath, JSON.stringify(data, null, 2), 'utf8');
+  try {
+    fs.writeFileSync(appsJsonPath, JSON.stringify(data, null, 2), 'utf8');
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      throw new Error(
+        `Windows requiere permisos de Administrador para escribir en "${appsJsonPath}". Abrí GameFin Duo como Administrador y tocá Exportar de nuevo.`
+      );
+    }
+    throw err;
+  }
+
   return {
     appsJsonPath,
     flavor: sun.flavor || 'sunshine',
